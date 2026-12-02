@@ -98,3 +98,16 @@ test('uses distinct application identities per cycle while preserving legacy ide
   expect(applicationId('candidate', 'job')).toBe(applicationId('candidate', 'job', 1));
   expect(new Set([1, 2, 3].map(cycle => applicationId('candidate', 'job', cycle))).size).toBe(3);
 });
+
+
+test('rejects stale modal stages before writing, and accepts normalized legacy stages', async () => {
+  const record = { guid_id: 'application', guid_vaga: job.guid_id, status: 'Triagem', updatedAt: 'previous' };
+  await expect(updateApplication(record, job, 'company', { status: 'proposta' }, 'entrevista-rh')).rejects.toMatchObject({ statusCode: 409 });
+  await expect(updateApplication(record, job, 'company', { status: 'entrevista-rh' }, null)).rejects.toMatchObject({ statusCode: 400 });
+  expect(mockSend).not.toHaveBeenCalled();
+  const result = await updateApplication(record, job, 'company', { status: 'entrevista-rh' }, 'novo');
+  expect(result.status).toBe('entrevista-rh');
+  expect(result).not.toHaveProperty('status_origem');
+  const update = lastTransaction()[1].Update;
+  expect(update.ConditionExpression).toContain('#updated = :previous');
+});
