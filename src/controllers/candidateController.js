@@ -129,11 +129,12 @@ async function getCandidate(req, res, next) {
 async function updateCandidate(req, res, next) {
   try {
     logger.info('Received request to update candidate', { params: req.params });
-    const existing = await candidateService.findById(req.params.id);
+    const existing = await candidateService.findById(req.params.id, { consistentRead: true });
     const job = await assertCompanyOwnsCandidate(req.auth, existing);
-    const allowed = ['status', 'anotacoes'];
-    if (Object.keys(req.body || {}).some(field => !allowed.includes(field))) throw new ValidationError('Only status and notes can be updated');
-    const candidate = await lifecycle.updateApplication(existing, job, req.auth.sub, req.body || {});
+    const allowed = ['status', 'anotacoes', 'status_origem'];
+    if (Object.keys(req.body || {}).some(field => !allowed.includes(field))) throw new ValidationError('Only status, source status and notes can be updated');
+    const { status_origem, ...updates } = req.body || {};
+    const candidate = await lifecycle.updateApplication(existing, job, req.auth.sub, updates, status_origem);
     logger.info('Candidate updated in DynamoDB', { candidateId: candidate.id });
     return success(res, candidate);
   } catch (error) {

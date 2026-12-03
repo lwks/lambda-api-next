@@ -105,6 +105,19 @@ const swaggerDefinition = {
         },
         required: ['guid_id'],
       },
+      PrivateJob: {
+        allOf: [
+          { $ref: '#/components/schemas/Job' },
+          { type: 'object', properties: {
+            papeis_responsaveis: {
+              type: 'array', minItems: 1, maxItems: 2, uniqueItems: true,
+              items: { type: 'string', enum: ['gestor', 'recrutador'] },
+              example: ['gestor', 'recrutador'],
+              description: 'Participação interna por papel. Gestor obrigatório, recrutador opcional. Ordem gestor, recrutador. Omitido na criação recebe [gestor]; vagas históricas podem não ter o atributo. Edição genérica preserva o valor.',
+            },
+          } },
+        ],
+      },
       PaginatedResponse: {
         type: 'object',
         properties: {
@@ -339,7 +352,11 @@ const swaggerDefinition = {
           required: true,
           content: {
             'application/json': {
-              schema: { $ref: '#/components/schemas/Candidate' },
+              schema: { type: 'object', additionalProperties: false, properties: {
+                status: { type: 'string', enum: ['novo', 'entrevista-rh', 'entrevista-tecnica', 'proposta', 'contratado', 'rejeitado'] },
+                status_origem: { type: 'string', enum: ['novo', 'entrevista-rh', 'entrevista-tecnica', 'proposta', 'contratado', 'rejeitado'], description: 'Etapa exibida no modal. Divergência com a etapa atual retorna 409. Metadado não persistido.' },
+                anotacoes: { type: 'string', maxLength: 20000 },
+              } },
             },
           },
         },
@@ -353,6 +370,7 @@ const swaggerDefinition = {
             },
           },
           400: { $ref: '#/components/responses/ValidationError' },
+          409: { description: 'A candidatura ou a vaga mudou; recarregue antes de tentar novamente' },
           404: { $ref: '#/components/responses/NotFound' },
         },
       },
@@ -719,7 +737,7 @@ const swaggerDefinition = {
           required: true,
           content: {
             'application/json': {
-              schema: { $ref: '#/components/schemas/Job' },
+              schema: { $ref: '#/components/schemas/PrivateJob' },
             },
           },
         },
@@ -728,7 +746,7 @@ const swaggerDefinition = {
             description: 'Vaga criada',
             content: {
               'application/json': {
-                schema: { $ref: '#/components/schemas/Job' },
+                schema: { $ref: '#/components/schemas/PrivateJob' },
               },
             },
           },
@@ -814,7 +832,7 @@ const swaggerDefinition = {
         tags: ['Jobs'],
         summary: 'Lista vagas da empresa autenticada, incluindo encerradas e seus motivos privados',
         responses: {
-          200: { description: 'Vagas pertencentes à empresa autenticada' },
+          200: { description: 'Vagas pertencentes à empresa autenticada, incluindo papeis_responsaveis quando coletado', content: { 'application/json': { schema: { type: 'object', properties: { data: { type: 'object', properties: { items: { type: 'array', items: { $ref: '#/components/schemas/PrivateJob' } } } } } } } } },
           401: { description: 'Autenticação necessária' },
           403: { description: 'Acesso restrito ao perfil de empresa' },
         },

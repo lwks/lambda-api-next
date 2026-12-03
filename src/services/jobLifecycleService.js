@@ -169,10 +169,18 @@ async function storedClosureExists(id) {
     Key: { guid_id: id }, ConsistentRead: true }))).Item);
 }
 
-async function updateApplication(record, job, owner, updates) {
+async function updateApplication(record, job, owner, updates, sourceStatus) {
   if (job.owner_sub !== owner) throw new ForbiddenError('Esta vaga não pertence à empresa autenticada.');
   if (job.status === 'Encerrada' || applicationCycle(record) !== cycleOf(job)) {
     throw conflict('Esta candidatura pertence a um ciclo encerrado e está disponível somente para consulta.');
+  }
+  if (sourceStatus !== undefined) {
+    if (!['novo', 'entrevista-rh', 'entrevista-tecnica', 'proposta', 'contratado', 'rejeitado'].includes(sourceStatus)) {
+      throw new ValidationError('Etapa de origem inválida.');
+    }
+    if (stage(record.status) !== stage(sourceStatus)) {
+      throw conflict('A etapa da candidatura mudou. Recarregue a página antes de avançar.');
+    }
   }
   if (updates.status !== undefined && !['novo', 'entrevista-rh', 'entrevista-tecnica', 'proposta', 'contratado', 'rejeitado'].includes(updates.status)) {
     throw new ValidationError('Etapa da candidatura inválida.');

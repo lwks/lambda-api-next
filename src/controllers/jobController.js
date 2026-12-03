@@ -8,9 +8,23 @@ const { ForbiddenError } = require('../utils/errors');
 const { logger } = require('../utils/logger');
 const lifecycle = require('../services/jobLifecycleService');
 
-const protectedFields = ['owner_sub', 'status', 'ciclo_atual', 'encerrada_em', 'reaberta_em', 'motivo_encerramento'];
+const protectedFields = ['owner_sub', 'status', 'ciclo_atual', 'encerrada_em', 'reaberta_em', 'motivo_encerramento', 'papeis_responsaveis'];
 function editableJob(body) {
   return Object.fromEntries(Object.entries(body || {}).filter(([field]) => !protectedFields.includes(field)));
+}
+
+function responsibleRoles(value) {
+  if (value === undefined) return ['gestor'];
+  if (!Array.isArray(value) || value[0] !== 'gestor'
+    || !((value.length === 1) || (value.length === 2 && value[1] === 'recrutador'))) {
+    throw new ValidationError('papeis_responsaveis deve conter gestor e, opcionalmente, recrutador.');
+  }
+  return value;
+}
+
+function publicJob(job) {
+  const { motivo_encerramento, papeis_responsaveis, ...visible } = job;
+  return visible;
 }
 
 const jobService = createEntityService('job', TABLE_NAMES.job);
@@ -22,7 +36,13 @@ async function createJob(req, res, next) {
     validateRequiredFields(req.body, ['guid_id']);
     if (!req.auth?.sub) throw new ValidationError('Authenticated company identity missing');
     logger.info('Validation succeeded for job creation');
-    const job = await jobService.create({ ...editableJob(req.body), owner_sub: req.auth.sub, status: 'Aberto', ciclo_atual: 1 });
+    const job = await jobService.create({
+      ...editableJob(req.body),
+      papeis_responsaveis: responsibleRoles(req.body.papeis_responsaveis),
+      owner_sub: req.auth.sub,
+      status: 'Aberto',
+      ciclo_atual: 1,
+    });
     logger.info('Job persisted in DynamoDB', { jobId: job.id });
     return created(res, job);
   } catch (error) {
@@ -49,7 +69,7 @@ async function listJobs(req, res, next) {
       hasMore: Boolean(result.lastEvaluatedKey),
     });
     return success(res, {
-      items: result.items.map(({ motivo_encerramento, ...job }) => job),
+      items: result.items.map(publicJob),
       lastKey: encodeLastKey(result.lastEvaluatedKey),
     });
   } catch (error) {
@@ -96,8 +116,7 @@ async function getJob(req, res, next) {
     logger.info('Received request to fetch job', { params: req.params });
     const job = await jobService.findById(req.params.id);
     logger.info('Job fetched from DynamoDB', { jobId: job.id });
-    const { motivo_encerramento, ...publicJob } = job;
-    return success(res, publicJob);
+    return success(res, publicJob(job));
   } catch (error) {
     logger.error('Failed to fetch job', { params: req.params, error: error.message, stack: error.stack });
     return next(error);
