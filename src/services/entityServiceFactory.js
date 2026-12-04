@@ -104,14 +104,16 @@ function createEntityService(entityType, providedTableName) {
     return null;
   }
 
-  async function create(payload) {
+  async function create(payload, options = {}) {
     const item = buildItem(entityType, payload);
     logger.info('Persisting entity in DynamoDB', { entityType, tableName, id: item.id });
-    await documentClient.send(new PutCommand({
+    const put = {
       TableName: tableName,
       Item: item,
       ...(entityType === 'job' ? { ConditionExpression: 'attribute_not_exists(guid_id)' } : {}),
-    })).catch(error => {
+    };
+    await (options.access ? require('./companyAccessService').write(options.access, [{ Put: put }], options.responsible)
+      : documentClient.send(new PutCommand(put))).catch(error => {
       if (error.name === 'ConditionalCheckFailedException') throw Object.assign(new Error('Vacancy already exists'), { statusCode: 409 });
       throw error;
     });
@@ -148,10 +150,10 @@ function createEntityService(entityType, providedTableName) {
         if (item.status === 'Encerrada' || (options.expectedCycle !== undefined && options.expectedCycle !== lifecycle.cycleOf(item))) {
           throw Object.assign(new Error('A vaga mudou ou foi encerrada. Recarregue a página.'), { statusCode: 409 });
         }
-        jobGuard = lifecycle.cycleCondition(item, { open: true, owner: options.ownerSub });
+        jobGuard = lifecycle.cycleCondition(item, { open: true, owner: options.ownerSub, access: options.access });
       }
       logger.info('Updating entity in DynamoDB', { entityType, tableName, id });
-      const response = await documentClient.send(new UpdateCommand({
+      const command = {
         TableName: tableName,
         Key: { [primaryKey]: item[primaryKey] },
         ...updateExpression,
@@ -160,7 +162,14 @@ function createEntityService(entityType, providedTableName) {
         ExpressionAttributeNames: { ...updateExpression.ExpressionAttributeNames, ...jobGuard?.ExpressionAttributeNames, '#primaryKey': primaryKey, '#id': 'id' },
         ExpressionAttributeValues: { ...updateExpression.ExpressionAttributeValues, ...jobGuard?.ExpressionAttributeValues, ':expectedId': item.id },
         ReturnValues: 'ALL_NEW',
-      }));
+      };
+      if (options.access) {
+        delete command.ReturnValues;
+        await require('./companyAccessService').write(options.access, [{ Update: command }]);
+        return { ...item, ...Object.fromEntries(Object.entries(updates).filter(([key]) => !['id', 'entityType', primaryKey, 'updatedAt'].includes(key))),
+          updatedAt: updateExpression.ExpressionAttributeValues[':updatedAt'] };
+      }
+      const response = await documentClient.send(new UpdateCommand(command));
 
       logger.info('Entity updated successfully', { entityType, id });
       return response.Attributes;
@@ -180,20 +189,25 @@ function createEntityService(entityType, providedTableName) {
     }
   }
 
-  async function remove(id) {
+  async function remove(id, options = {}) {
     try {
       const item = await findById(id);
       logger.info('Removing entity from DynamoDB', { entityType, tableName, id });
-      await documentClient.send(new DeleteCommand({
+      const jobGuard = options.access ? require('./jobLifecycleService').cycleCondition(item, { owner: options.access.sub, access: options.access }) : null;
+      const command = {
         TableName: tableName,
         Key: { [primaryKey]: item[primaryKey] },
         ConditionExpression: 'attribute_exists(#primaryKey) AND #id = :expectedId'
-          + (entityType === 'job' ? ' AND (attribute_not_exists(#cycle) OR #cycle = :first) AND (attribute_not_exists(#status) OR #status <> :closed)' : ''),
+          + (entityType === 'job' ? ' AND (attribute_not_exists(#cycle) OR #cycle = :first) AND (attribute_not_exists(#status) OR #status <> :closed)' : '')
+          + (jobGuard ? ` AND (${jobGuard.ConditionExpression}) AND owner_sub = :author` : ''),
         ExpressionAttributeNames: { '#primaryKey': primaryKey, '#id': 'id',
-          ...(entityType === 'job' ? { '#cycle': 'ciclo_atual', '#status': 'status' } : {}) },
+          ...(entityType === 'job' ? { '#cycle': 'ciclo_atual', '#status': 'status' } : {}), ...jobGuard?.ExpressionAttributeNames },
         ExpressionAttributeValues: { ':expectedId': item.id,
-          ...(entityType === 'job' ? { ':first': 1, ':closed': 'Encerrada' } : {}) },
-      }));
+          ...(entityType === 'job' ? { ':first': 1, ':closed': 'Encerrada' } : {}), ...jobGuard?.ExpressionAttributeValues,
+          ...(jobGuard ? { ':author': options.access.sub } : {}) },
+      };
+      if (options.access) await require('./companyAccessService').write(options.access, [{ Delete: command }]);
+      else await documentClient.send(new DeleteCommand(command));
       logger.info('Entity removed successfully', { entityType, id });
       return true;
     } catch (error) {
@@ -265,6 +279,16 @@ function createEntityService(entityType, providedTableName) {
   }
 
   async function listByFieldValues({ field, values, consistentRead = false }) {
+    const uniqueValues = [...new Set(values)];
+    if (uniqueValues.length === 0) return [];
+    if (uniqueValues.length > 100) {
+      const items = [];
+      for (let offset = 0; offset < uniqueValues.length; offset += 100) {
+        items.push(...await listByFieldValues({ field, values: uniqueValues.slice(offset, offset + 100), consistentRead }));
+      }
+      return [...new Map(items.map(item => [item[primaryKey], item])).values()];
+    }
+    values = uniqueValues;
     logger.info('Scanning entities by field values from DynamoDB', {
       entityType,
       tableName,

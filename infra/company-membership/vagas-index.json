@@ -1,0 +1,12 @@
+[
+  {
+    "Create": {
+      "IndexName": "VagasPorEmpresa",
+      "KeySchema": [
+        { "AttributeName": "empresa_id", "KeyType": "HASH" },
+        { "AttributeName": "guid_id", "KeyType": "RANGE" }
+      ],
+      "Projection": { "ProjectionType": "KEYS_ONLY" }
+    }
+  }
+]

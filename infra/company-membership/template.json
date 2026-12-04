@@ -1,0 +1,68 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "Armazena empresas e vinculos de funcionarios do ClusterJobs em uma stack independente da Lambda.",
+  "Metadata": {
+    "AWSToolsMetrics": { "AWSAgentToolkit": "aws-cloudformation@3" }
+  },
+  "Parameters": {
+    "TableName": {
+      "Type": "String",
+      "Default": "EmpresasOperacionais",
+      "MinLength": 3,
+      "MaxLength": 255,
+      "AllowedPattern": "[a-zA-Z0-9_.-]+",
+      "Description": "Nome da tabela operacional no ambiente de destino."
+    }
+  },
+  "Resources": {
+    "CompanyMembershipTable": {
+      "Type": "AWS::DynamoDB::Table",
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain",
+      "Metadata": {
+        "com.aws.cloudformation.Context": {
+          "why": "Vinculos identificados pelo sub permitem consultar a permissao atual de cada login.",
+          "must": [
+            "Preservar registros ao remover ou substituir a stack.",
+            "Consultar a tabela principal para autorizar operacoes; o indice oferece descoberta de membros.",
+            "Confirmar tabela e indices ACTIVE antes de iniciar backend e frontend."
+          ]
+        }
+      },
+      "Properties": {
+        "TableName": { "Ref": "TableName" },
+        "BillingMode": "PAY_PER_REQUEST",
+        "DeletionProtectionEnabled": true,
+        "PointInTimeRecoverySpecification": { "PointInTimeRecoveryEnabled": true },
+        "AttributeDefinitions": [
+          { "AttributeName": "pk", "AttributeType": "S" },
+          { "AttributeName": "empresa_id", "AttributeType": "S" },
+          { "AttributeName": "sub", "AttributeType": "S" }
+        ],
+        "KeySchema": [
+          { "AttributeName": "pk", "KeyType": "HASH" }
+        ],
+        "GlobalSecondaryIndexes": [
+          {
+            "IndexName": "MembrosPorEmpresa",
+            "KeySchema": [
+              { "AttributeName": "empresa_id", "KeyType": "HASH" },
+              { "AttributeName": "sub", "KeyType": "RANGE" }
+            ],
+            "Projection": { "ProjectionType": "KEYS_ONLY" }
+          }
+        ]
+      }
+    }
+  },
+  "Outputs": {
+    "TableName": {
+      "Description": "Tabela de empresas e vinculos para configurar a API.",
+      "Value": { "Ref": "CompanyMembershipTable" }
+    },
+    "TableArn": {
+      "Description": "ARN para delimitar as permissoes dos papeis de execucao e administracao.",
+      "Value": { "Fn::GetAtt": ["CompanyMembershipTable", "Arn"] }
+    }
+  }
+}

@@ -1,4 +1,5 @@
 jest.mock('../../auth/accessTokenVerifier', () => ({ verifyAccessToken: jest.fn() }));
+jest.mock('../../aws_services/dynamoClient', () => ({ documentClient: { send: jest.fn(async () => ({})) } }));
 
 jest.mock('../../services/entityServiceFactory', () => ({
   createEntityService: jest.fn((type) => ({

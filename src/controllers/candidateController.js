@@ -9,6 +9,7 @@ const jobService = createEntityService('job', TABLE_NAMES.job);
 const { ForbiddenError } = require('../utils/errors');
 const applications = require('../services/candidateApplicationService');
 const lifecycle = require('../services/jobLifecycleService');
+const companyAccess = require('../services/companyAccessService');
 
 const candidateService = createEntityService('candidate', TABLE_NAMES.candidate);
 
@@ -51,9 +52,10 @@ async function listCandidatesByJobGuids(req, res, next) {
       throw new ValidationError('guid_vaga must contain at least one non-empty string');
     }
     const jobByGuid = new Map();
+    const access = companyAccess.requireManager(await companyAccess.context(req.auth));
     for (const guid of normalizedJobGuids) {
       const job = await jobService.findById(guid, { consistentRead: true });
-      if (!req.auth?.sub || job.owner_sub !== req.auth.sub) throw new ForbiddenError('Company does not own this vacancy');
+      companyAccess.assertJob(access, job);
       jobByGuid.set(guid, job);
     }
 
@@ -86,7 +88,7 @@ async function listCandidates(req, res, next) {
     const limit = Number.isNaN(limitParam) ? 20 : Math.min(Math.max(limitParam, 1), 100);
     const lastKey = decodeLastKey(req.query.lastKey);
     logger.info('Listing candidates with pagination parameters', { limit, hasLastKey: Boolean(lastKey) });
-    const ownedJobs = await jobService.listByFieldValue({ field: 'owner_sub', value: req.auth.sub, consistentRead: true });
+    const ownedJobs = await companyAccess.listJobs(await companyAccess.context(req.auth), jobService);
     const ownedIds = ownedJobs.map(job => job.guid_id);
     const records = ownedIds.length ? await candidateService.listByFieldValues({ field: 'guid_vaga', values: ownedIds, consistentRead: true }) : [];
     const items = (await lifecycle.describeApplications(records, new Map(ownedJobs.map(job => [job.guid_id, job]))))
@@ -131,10 +133,11 @@ async function updateCandidate(req, res, next) {
     logger.info('Received request to update candidate', { params: req.params });
     const existing = await candidateService.findById(req.params.id, { consistentRead: true });
     const job = await assertCompanyOwnsCandidate(req.auth, existing);
-    const allowed = ['status', 'anotacoes', 'status_origem'];
+    const allowed = ['status', 'anotacoes', 'status_origem', 'versao_anotacao'];
     if (Object.keys(req.body || {}).some(field => !allowed.includes(field))) throw new ValidationError('Only status, source status and notes can be updated');
-    const { status_origem, ...updates } = req.body || {};
-    const candidate = await lifecycle.updateApplication(existing, job, req.auth.sub, updates, status_origem);
+    const { status_origem, versao_anotacao, ...updates } = req.body || {};
+    const access = await companyAccess.authorizeJob(req.auth, job);
+    const candidate = await lifecycle.updateApplication(existing, job, req.auth.sub, updates, status_origem, access, versao_anotacao);
     logger.info('Candidate updated in DynamoDB', { candidateId: candidate.id });
     return success(res, candidate);
   } catch (error) {
@@ -162,7 +165,7 @@ async function deleteCandidate(req, res, next) {
 async function assertCompanyOwnsCandidate(auth, candidate) {
   if (!auth?.sub || !candidate.guid_vaga) throw new ForbiddenError('Company does not own this vacancy');
   const job = await jobService.findById(candidate.guid_vaga, { consistentRead: true });
-  if (job.owner_sub !== auth.sub) throw new ForbiddenError('Company does not own this vacancy');
+  await companyAccess.authorizeJob(auth, job);
   return job;
 }
 

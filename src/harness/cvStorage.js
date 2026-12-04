@@ -89,10 +89,13 @@ async function verifyUploadedCv(cv) {
 
 async function createDownload(auth, id) {
   if (auth?.accountType !== 'COMPANY') throw new ForbiddenError('Company account required');
+  const companyAccess = require('../services/companyAccessService');
+  const access = companyAccess.requireManager(await companyAccess.context(auth));
   const candidate = await createLocalEntityService('candidate').findById(id);
-  if (!candidate.cv?.key || !candidate.guid_vaga) throw new NotFoundError('CV not found');
+  if (!candidate.guid_vaga) throw new NotFoundError('CV not found');
   const job = await createLocalEntityService('job').findById(candidate.guid_vaga);
-  if (!auth.sub || !job.owner_sub || job.owner_sub !== auth.sub) throw new ForbiddenError('Company does not own this vacancy');
+  companyAccess.assertJob(access, job);
+  if (!candidate.cv?.key) throw new NotFoundError('CV not found');
   readFile(candidate.cv.key);
   return { downloadUrl: urlFor('GET', candidate.cv.key, null, candidate.cv.filename), filename: candidate.cv.filename };
 }

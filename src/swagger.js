@@ -64,6 +64,7 @@ const swaggerDefinition = {
           id: { type: 'string', example: 'candidate-123' },
           guid_id: { type: 'string', example: 'GUID-001' },
           guid_vaga: { type: 'string', example: 'JOB-GUID-001' },
+          versao_anotacao: { type: 'integer', minimum: 0, readOnly: true },
           name: { type: 'string', example: 'John Doe' },
           email: { type: 'string', format: 'email', example: 'john@example.com' },
         },
@@ -109,6 +110,15 @@ const swaggerDefinition = {
         allOf: [
           { $ref: '#/components/schemas/Job' },
           { type: 'object', properties: {
+            empresa_id: { type: 'string', readOnly: true },
+            owner_sub: { type: 'string', readOnly: true, description: 'Autor original da vaga.' },
+            gestor_responsavel_sub: { type: 'string', description: 'Gestor ativo da mesma empresa. Na criacao, omitir seleciona o proprio gestor.' },
+            gestor_responsavel_nome: { type: 'string', nullable: true, readOnly: true },
+            permissoes: { type: 'object', readOnly: true, properties: {
+              editar: { type: 'boolean' }, encerrar: { type: 'boolean' }, reabrir: { type: 'boolean' },
+              excluir: { type: 'boolean' }, trocarResponsavel: { type: 'boolean' },
+              baixarCv: { type: 'boolean' }, operarPipeline: { type: 'boolean' },
+            } },
             papeis_responsaveis: {
               type: 'array', minItems: 1, maxItems: 2, uniqueItems: true,
               items: { type: 'string', enum: ['gestor', 'recrutador'] },
@@ -356,6 +366,7 @@ const swaggerDefinition = {
                 status: { type: 'string', enum: ['novo', 'entrevista-rh', 'entrevista-tecnica', 'proposta', 'contratado', 'rejeitado'] },
                 status_origem: { type: 'string', enum: ['novo', 'entrevista-rh', 'entrevista-tecnica', 'proposta', 'contratado', 'rejeitado'], description: 'Etapa exibida no modal. Divergência com a etapa atual retorna 409. Metadado não persistido.' },
                 anotacoes: { type: 'string', maxLength: 20000 },
+                versao_anotacao: { type: 'integer', minimum: 0, description: 'Obrigatoria ao editar anotacoes de vaga compartilhada. A versao inicial e 0; conflito retorna 409.' },
               } },
             },
           },
@@ -869,6 +880,54 @@ const swaggerDefinition = {
           404: { $ref: '#/components/responses/NotFound' },
           409: { description: 'O estado ou o ciclo da vaga mudou' } },
       },
+    },
+  },
+};
+
+swaggerDefinition.paths['/api/empresa/contexto'] = {
+  get: {
+    tags: ['Companies'], security: [{ bearerAuth: [] }], summary: 'Contexto empresarial do login autenticado',
+    responses: {
+      200: { description: 'Contexto atual; Recrutador recebe operarVagas false e gestores vazio.', content: {
+        'application/json': { schema: { type: 'object', properties: { data: { type: 'object', properties: {
+          modo: { type: 'string', enum: ['LEGADO', 'EMPRESA'] },
+          empresa: { type: 'object', nullable: true, properties: { id: { type: 'string' }, nome: { type: 'string' } } },
+          papel: { type: 'string', nullable: true, enum: ['GESTOR', 'RECRUTADOR'] },
+          permissoes: { type: 'object', properties: { operarVagas: { type: 'boolean' } } },
+          gestores: { type: 'array', items: { type: 'object', properties: { sub: { type: 'string' }, nome: { type: 'string' } } } },
+        } } } } },
+      } },
+      401: { description: 'Autenticacao necessaria' }, 403: { description: 'Perfil ou vinculo sem acesso' },
+      503: { description: 'Empresa em migracao ou suspensa' },
+    },
+  },
+};
+swaggerDefinition.paths['/api/jobs/mine/{id}'] = {
+  get: {
+    tags: ['Jobs'], security: [{ bearerAuth: [] }], summary: 'Detalhe privado de uma vaga acessivel ao gestor',
+    parameters: [{ in: 'path', name: 'id', required: true, schema: { type: 'string' } }],
+    responses: {
+      200: { description: 'Vaga com autoria, responsavel e permissoes', content: { 'application/json': { schema: {
+        type: 'object', properties: { data: { $ref: '#/components/schemas/PrivateJob' } },
+      } } } },
+      401: { description: 'Autenticacao necessaria' }, 403: { description: 'Vaga fora do escopo do gestor' },
+      404: { description: 'Vaga ausente' },
+    },
+  },
+};
+swaggerDefinition.paths['/api/jobs/{id}/responsavel'] = {
+  patch: {
+    tags: ['Jobs'], security: [{ bearerAuth: [] }], summary: 'Troca o responsavel, inclusive em vaga encerrada',
+    parameters: [{ in: 'path', name: 'id', required: true, schema: { type: 'string' } }],
+    requestBody: { required: true, content: { 'application/json': { schema: {
+      type: 'object', additionalProperties: false, required: ['gestor_responsavel_sub'],
+      properties: { gestor_responsavel_sub: { type: 'string' } },
+    } } } },
+    responses: {
+      200: { description: 'Responsavel alterado', content: { 'application/json': { schema: { type: 'object',
+        properties: { data: { $ref: '#/components/schemas/PrivateJob' } } } } } },
+      400: { description: 'Gestor destino invalido' }, 403: { description: 'Vaga fora do escopo do gestor' },
+      409: { description: 'Vinculo ou dados alterados durante a operacao' },
     },
   },
 };
