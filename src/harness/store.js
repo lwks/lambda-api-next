@@ -28,6 +28,7 @@ function seed() {
     user: [],
     profile: [],
     jobCycle: [],
+    operational: require('./companyFixtures').records(),
   };
 }
 
@@ -53,9 +54,10 @@ function createLocalEntityService(entityType) {
     return item;
   }
   return {
-    async create(payload) {
+    async create(payload, options = {}) {
       if (!payload[key]) throw new ValidationError(`Missing primary key: ${key}`);
       const db = read();
+      if (options.access) require('../services/companyAccessService').assertLocal(options.access, db, options.responsible);
       if (entityType === 'job' && db.job.some(row => row.guid_id === payload.guid_id)) {
         throw Object.assign(new Error('Vacancy already exists'), { statusCode: 409 });
       }
@@ -71,6 +73,11 @@ function createLocalEntityService(entityType) {
     async update(id, updates, options = {}) {
       const db = read();
       const item = find(db[entityType], id);
+      if (options.access) {
+        const access = require('../services/companyAccessService');
+        access.assertLocal(options.access, db);
+        access.assertJob(options.access, item);
+      }
       if (entityType === 'job' && (item.status === 'Encerrada'
         || (options.expectedCycle !== undefined && options.expectedCycle !== (item.ciclo_atual || 1))
         || (options.ownerSub && options.ownerSub !== item.owner_sub))) {
@@ -82,9 +89,15 @@ function createLocalEntityService(entityType) {
       save(db);
       return item;
     },
-    async remove(id) {
+    async remove(id, options = {}) {
       const db = read();
       const item = find(db[entityType], id);
+      if (options.access) {
+        const access = require('../services/companyAccessService');
+        access.assertLocal(options.access, db);
+        access.assertJob(options.access, item);
+        if (item.owner_sub !== options.access.sub) throw Object.assign(new Error('Somente o autor pode excluir a vaga.'), { statusCode: 403 });
+      }
       if (entityType === 'job' && (item.status === 'Encerrada' || (item.ciclo_atual || 1) > 1)) {
         throw Object.assign(new Error('Vagas com histórico de encerramento não podem ser excluídas.'), { statusCode: 409 });
       }

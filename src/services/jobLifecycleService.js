@@ -31,17 +31,20 @@ function validateCycle(value, required = false) {
 }
 
 // Shared by application writes and lifecycle transitions. A legacy vacancy belongs to cycle 1.
-function cycleCondition(job, { open = false, owner } = {}) {
+function cycleCondition(job, { open = false, owner, access } = {}) {
+  if (access?.member) owner = undefined;
   const cycle = cycleOf(job);
   return {
     ConditionExpression: 'attribute_exists(guid_id) AND #entity = :entity AND '
       + (cycle === 1 ? '(attribute_not_exists(#cycle) OR #cycle = :cycle)' : '#cycle = :cycle')
       + (open ? ' AND (attribute_not_exists(#status) OR #status <> :closed)' : '')
-      + (owner ? ' AND #owner = :owner' : ''),
+      + (owner ? ' AND #owner = :owner' : '')
+      + (access ? (access.member ? ' AND empresa_id = :empresa' : ' AND attribute_not_exists(empresa_id)') : ''),
     ExpressionAttributeNames: { '#entity': 'entityType', '#cycle': 'ciclo_atual',
       ...(open ? { '#status': 'status' } : {}), ...(owner ? { '#owner': 'owner_sub' } : {}) },
     ExpressionAttributeValues: { ':entity': 'job', ':cycle': cycle,
-      ...(open ? { ':closed': 'Encerrada' } : {}), ...(owner ? { ':owner': owner } : {}) },
+      ...(open ? { ':closed': 'Encerrada' } : {}), ...(owner ? { ':owner': owner } : {}),
+      ...(access?.member ? { ':empresa': access.member.empresa_id } : {}) },
   };
 }
 
@@ -85,7 +88,7 @@ async function describeApplications(records, jobByGuid) {
     const removed = ended && !isFinal(record);
     const closedAt = closure?.encerrada_em || null;
     const date = closedAt ? new Date(closedAt).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' }) : 'data não informada';
-    return { ...record, ciclo: cycle, cicloAnterior: Boolean(job && cycle < cycleOf(job)),
+    return { ...record, versao_anotacao: record.versao_anotacao || 0, ciclo: cycle, cicloAnterior: Boolean(job && cycle < cycleOf(job)),
       somenteLeitura: !job || ended || cycle !== cycleOf(job),
       candidaturaEncerrada: ended, removidaDaSelecao: removed, encerradaEm: closedAt,
       tituloVaga: title, etapa: stage(record.status),
@@ -96,11 +99,12 @@ async function describeApplications(records, jobByGuid) {
   });
 }
 
-async function transition(id, owner, action, { reason, expectedCycle } = {}) {
+async function transition(id, owner, action, { reason, expectedCycle, access } = {}) {
   validateCycle(expectedCycle, action === 'reopen');
   expectedCycle ??= 1;
   const job = await jobs.findById(id, { consistentRead: true });
-  if (!owner || job.owner_sub !== owner) throw new ForbiddenError('Esta vaga não pertence à empresa autenticada.');
+  if (access) require('./companyAccessService').assertJob(access, job);
+  else if (!owner || job.owner_sub !== owner) throw new ForbiddenError('Esta vaga não pertence à empresa autenticada.');
   const cycle = cycleOf(job);
   if (action === 'reopen' && job.status !== 'Encerrada' && cycle === expectedCycle + 1) return job;
   if (expectedCycle !== cycle) throw conflict('O ciclo da vaga mudou. Recarregue a página.');
@@ -126,7 +130,11 @@ async function transition(id, owner, action, { reason, expectedCycle } = {}) {
     const store = require('../harness/store');
     const db = store.read();
     const current = db.job.find(row => row.guid_id === job.guid_id);
-    if (!current || current.owner_sub !== owner || cycleOf(current) !== cycle || current.status !== job.status) {
+    if (access) {
+      require('./companyAccessService').assertLocal(access, db);
+      if (current) require('./companyAccessService').assertJob(access, current);
+    }
+    if (!current || (!access && current.owner_sub !== owner) || cycleOf(current) !== cycle || current.status !== job.status) {
       throw conflict('A vaga mudou. Recarregue a página.');
     }
     db.jobCycle ||= [];
@@ -136,7 +144,7 @@ async function transition(id, owner, action, { reason, expectedCycle } = {}) {
     else if (!reason) delete current.motivo_encerramento;
     store.save(db);
   } else {
-    const condition = cycleCondition(job, { open: !reopening, owner });
+    const condition = cycleCondition(job, { open: !reopening, owner, access });
     if (reopening) {
       condition.ConditionExpression += ' AND #status = :closed';
       condition.ExpressionAttributeNames['#status'] = 'status';
@@ -155,7 +163,10 @@ async function transition(id, owner, action, { reason, expectedCycle } = {}) {
       actions.push({ Put: { TableName: TABLE_NAMES.job, Item: closure,
         ConditionExpression: 'attribute_not_exists(guid_id)' } });
     }
-    try { await documentClient.send(new TransactWriteCommand({ TransactItems: actions })); }
+    try {
+      if (access) await require('./companyAccessService').write(access, actions);
+      else await documentClient.send(new TransactWriteCommand({ TransactItems: actions }));
+    }
     catch (error) {
       if (error.name === 'TransactionCanceledException') throw conflict('A vaga mudou. Recarregue a página.');
       throw error;
@@ -169,8 +180,9 @@ async function storedClosureExists(id) {
     Key: { guid_id: id }, ConsistentRead: true }))).Item);
 }
 
-async function updateApplication(record, job, owner, updates, sourceStatus) {
-  if (job.owner_sub !== owner) throw new ForbiddenError('Esta vaga não pertence à empresa autenticada.');
+async function updateApplication(record, job, owner, updates, sourceStatus, access, noteVersion) {
+  if (access) require('./companyAccessService').assertJob(access, job);
+  else if (job.owner_sub !== owner) throw new ForbiddenError('Esta vaga não pertence à empresa autenticada.');
   if (job.status === 'Encerrada' || applicationCycle(record) !== cycleOf(job)) {
     throw conflict('Esta candidatura pertence a um ciclo encerrado e está disponível somente para consulta.');
   }
@@ -188,15 +200,27 @@ async function updateApplication(record, job, owner, updates, sourceStatus) {
   if (updates.anotacoes !== undefined && (typeof updates.anotacoes !== 'string' || updates.anotacoes.length > 20000)) {
     throw new ValidationError('Anotação inválida.');
   }
+  if (updates.anotacoes !== undefined && job.empresa_id) {
+    if (!Number.isSafeInteger(noteVersion) || noteVersion < 0) throw new ValidationError('Informe a versao da anotacao.');
+    if (noteVersion !== (record.versao_anotacao || 0)) throw conflict('A anotacao foi alterada por outro gestor.');
+    updates = { ...updates, versao_anotacao: noteVersion + 1 };
+  }
   const next = { ...record, ...updates, updatedAt: new Date().toISOString() };
   if (isLocalHarness()) {
     const store = require('../harness/store');
     const db = store.read();
     const currentJob = db.job.find(row => row.guid_id === job.guid_id);
     const current = db.candidate.find(row => row.guid_id === record.guid_id);
-    if (!currentJob || currentJob.owner_sub !== owner || currentJob.status === 'Encerrada'
+    if (access) {
+      require('./companyAccessService').assertLocal(access, db);
+      if (currentJob) require('./companyAccessService').assertJob(access, currentJob);
+    }
+    if (!currentJob || (!access && currentJob.owner_sub !== owner) || currentJob.status === 'Encerrada'
       || cycleOf(currentJob) !== applicationCycle(record) || !current || current.updatedAt !== record.updatedAt) {
       throw conflict('A candidatura ou a vaga mudou. Recarregue a página.');
+    }
+    if (job.empresa_id && updates.anotacoes !== undefined && (current.versao_anotacao || 0) !== noteVersion) {
+      throw conflict('A anotacao foi alterada por outro gestor.');
     }
     Object.assign(current, next);
     store.save(db);
@@ -204,17 +228,21 @@ async function updateApplication(record, job, owner, updates, sourceStatus) {
     const fields = Object.keys(updates);
     if (!fields.length) return record;
     try {
-      await documentClient.send(new TransactWriteCommand({ TransactItems: [
-        { ConditionCheck: { TableName: TABLE_NAMES.job, Key: { guid_id: job.guid_id }, ...cycleCondition(job, { open: true, owner }) } },
+      const guardedNote = Boolean(job.empresa_id && updates.anotacoes !== undefined);
+      const actions = [
+        { ConditionCheck: { TableName: TABLE_NAMES.job, Key: { guid_id: job.guid_id }, ...cycleCondition(job, { open: true, owner, access }) } },
         { Update: { TableName: TABLE_NAMES.candidate, Key: { guid_id: record.guid_id },
           ConditionExpression: 'attribute_exists(guid_id) AND #job = :job AND '
-            + (record.updatedAt ? '#updated = :previous' : 'attribute_not_exists(#updated)'),
+            + (record.updatedAt ? '#updated = :previous' : 'attribute_not_exists(#updated)')
+            + (guardedNote ? ' AND (versao_anotacao = :noteVersion' + (noteVersion === 0 ? ' OR attribute_not_exists(versao_anotacao)' : '') + ')' : ''),
           UpdateExpression: 'SET #updated = :now, ' + fields.map((_, i) => `#f${i} = :v${i}`).join(', '),
           ExpressionAttributeNames: { '#job': 'guid_vaga', '#updated': 'updatedAt', ...Object.fromEntries(fields.map((field, i) => [`#f${i}`, field])) },
           ExpressionAttributeValues: { ':job': job.guid_id, ':now': next.updatedAt,
-            ...(record.updatedAt ? { ':previous': record.updatedAt } : {}),
+            ...(record.updatedAt ? { ':previous': record.updatedAt } : {}), ...(guardedNote ? { ':noteVersion': noteVersion } : {}),
             ...Object.fromEntries(fields.map((field, i) => [`:v${i}`, updates[field]])) } } },
-      ] }));
+      ];
+      if (access) await require('./companyAccessService').write(access, actions);
+      else await documentClient.send(new TransactWriteCommand({ TransactItems: actions }));
     } catch (error) {
       if (error.name === 'TransactionCanceledException') throw conflict('A candidatura ou a vaga mudou. Recarregue a página.');
       throw error;

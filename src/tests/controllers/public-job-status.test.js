@@ -35,9 +35,10 @@ test('keeps roles private in public details and available to the owner, preservi
   const detail = res();
   await getJob({ params: { id: 'job' } }, detail, jest.fn());
   expect(detail.json.mock.calls[0][0].data).toEqual({ guid_id: 'job' });
-  mockJobs.listByFieldValue.mockResolvedValue([current, legacy]);
+  mockJobs.listByFieldValue.mockResolvedValue([current, legacy].map(job => ({ ...job, owner_sub: 'company' })));
   const privateResponse = res();
   await listCompanyJobs({ auth: { sub: 'company' } }, privateResponse, jest.fn());
   expect(mockJobs.listByFieldValue).toHaveBeenCalledWith({ field: 'owner_sub', value: 'company', consistentRead: true });
-  expect(privateResponse.json.mock.calls[0][0].data.items).toEqual([current, legacy]);
+  expect(privateResponse.json.mock.calls[0][0].data.items).toEqual([current, legacy].map(job => expect.objectContaining(job)));
 });
+jest.mock('../../aws_services/dynamoClient', () => ({ documentClient: { send: jest.fn(async () => ({})) } }));

@@ -1,4 +1,5 @@
 const mockCandidates = { findById: jest.fn() };
+jest.mock('../../aws_services/dynamoClient', () => ({ documentClient: { send: jest.fn(async () => ({})) } }));
 const mockJobs = { findById: jest.fn() };
 
 jest.mock('../../services/entityServiceFactory', () => ({

@@ -1,4 +1,5 @@
 const mockCandidates = { create: jest.fn(), findById: jest.fn() };
+jest.mock('../../aws_services/dynamoClient', () => ({ documentClient: { send: jest.fn(async () => ({})) } }));
 const mockJobs = { findById: jest.fn() };
 
 jest.mock('../../auth/accessTokenVerifier', () => ({ verifyAccessToken: jest.fn() }));
@@ -91,7 +92,7 @@ test('GET /cv-download signs a GET URL for the vacancy owner', async () => {
   const url = new URL(response.body.data.downloadUrl);
   expect(url.pathname).toBe(`/${cv.key}`);
   expect(url.searchParams.get('response-content-disposition')).toBe('attachment; filename="resume.pdf"');
-  expect(mockJobs.findById).toHaveBeenCalledWith('job-1');
+  expect(mockJobs.findById).toHaveBeenCalledWith('job-1', { consistentRead: true });
   expect(global.fetch).not.toHaveBeenCalled();
 });
 
@@ -99,5 +100,5 @@ test('GET /cv-download denies a company that does not own the vacancy', async ()
   verifyAccessToken.mockResolvedValue({ sub: 'company-2', accountType: 'COMPANY' });
   const response = await request(app).get(`/api/candidates/${candidateId}/cv-download`).set(bearer);
   expect(response.status).toBe(403);
-  expect(response.body.message).toBe('Company does not own this vacancy');
+  expect(response.body.message).toBe('Vaga indisponivel para esta empresa.');
 });
