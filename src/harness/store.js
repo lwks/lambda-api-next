@@ -76,7 +76,7 @@ function createLocalEntityService(entityType) {
       if (options.access) {
         const access = require('../services/companyAccessService');
         access.assertLocal(options.access, db);
-        access.assertJob(options.access, item);
+        access.assertJob(options.access, item, 'gerenciar');
       }
       if (entityType === 'job' && (item.status === 'Encerrada'
         || (options.expectedCycle !== undefined && options.expectedCycle !== (item.ciclo_atual || 1))
@@ -95,7 +95,7 @@ function createLocalEntityService(entityType) {
       if (options.access) {
         const access = require('../services/companyAccessService');
         access.assertLocal(options.access, db);
-        access.assertJob(options.access, item);
+        access.assertJob(options.access, item, 'gerenciar');
         if (item.owner_sub !== options.access.sub) throw Object.assign(new Error('Somente o autor pode excluir a vaga.'), { statusCode: 403 });
       }
       if (entityType === 'job' && (item.status === 'Encerrada' || (item.ciclo_atual || 1) > 1)) {

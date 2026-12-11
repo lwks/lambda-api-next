@@ -34,7 +34,7 @@ function validateCycle(value, required = false) {
 function cycleCondition(job, { open = false, owner, access } = {}) {
   if (access?.member) owner = undefined;
   const cycle = cycleOf(job);
-  return {
+  const guard = {
     ConditionExpression: 'attribute_exists(guid_id) AND #entity = :entity AND '
       + (cycle === 1 ? '(attribute_not_exists(#cycle) OR #cycle = :cycle)' : '#cycle = :cycle')
       + (open ? ' AND (attribute_not_exists(#status) OR #status <> :closed)' : '')
@@ -46,6 +46,15 @@ function cycleCondition(job, { open = false, owner, access } = {}) {
       ...(open ? { ':closed': 'Encerrada' } : {}), ...(owner ? { ':owner': owner } : {}),
       ...(access?.member ? { ':empresa': access.member.empresa_id } : {}) },
   };
+  if (access) {
+    for (const [index, field] of ['gestor_responsavel_sub', 'recrutador_responsavel_sub', 'versao_responsaveis'].entries()) {
+      const name = `#assignment${index}`, value = `:assignment${index}`;
+      guard.ExpressionAttributeNames[name] = field;
+      guard.ConditionExpression += job[field] === undefined ? ` AND attribute_not_exists(${name})` : ` AND ${name} = ${value}`;
+      if (job[field] !== undefined) guard.ExpressionAttributeValues[value] = job[field];
+    }
+  }
+  return guard;
 }
 
 function closureRecord(job, now) {
@@ -103,7 +112,7 @@ async function transition(id, owner, action, { reason, expectedCycle, access } =
   validateCycle(expectedCycle, action === 'reopen');
   expectedCycle ??= 1;
   const job = await jobs.findById(id, { consistentRead: true });
-  if (access) require('./companyAccessService').assertJob(access, job);
+  if (access) require('./companyAccessService').assertJob(access, job, 'gerenciar');
   else if (!owner || job.owner_sub !== owner) throw new ForbiddenError('Esta vaga não pertence à empresa autenticada.');
   const cycle = cycleOf(job);
   if (action === 'reopen' && job.status !== 'Encerrada' && cycle === expectedCycle + 1) return job;
@@ -132,7 +141,7 @@ async function transition(id, owner, action, { reason, expectedCycle, access } =
     const current = db.job.find(row => row.guid_id === job.guid_id);
     if (access) {
       require('./companyAccessService').assertLocal(access, db);
-      if (current) require('./companyAccessService').assertJob(access, current);
+      if (current) require('./companyAccessService').assertJob(access, current, 'gerenciar');
     }
     if (!current || (!access && current.owner_sub !== owner) || cycleOf(current) !== cycle || current.status !== job.status) {
       throw conflict('A vaga mudou. Recarregue a página.');
@@ -181,7 +190,7 @@ async function storedClosureExists(id) {
 }
 
 async function updateApplication(record, job, owner, updates, sourceStatus, access, noteVersion) {
-  if (access) require('./companyAccessService').assertJob(access, job);
+  if (access) require('./companyAccessService').assertJob(access, job, 'operar');
   else if (job.owner_sub !== owner) throw new ForbiddenError('Esta vaga não pertence à empresa autenticada.');
   if (job.status === 'Encerrada' || applicationCycle(record) !== cycleOf(job)) {
     throw conflict('Esta candidatura pertence a um ciclo encerrado e está disponível somente para consulta.');
@@ -213,7 +222,7 @@ async function updateApplication(record, job, owner, updates, sourceStatus, acce
     const current = db.candidate.find(row => row.guid_id === record.guid_id);
     if (access) {
       require('./companyAccessService').assertLocal(access, db);
-      if (currentJob) require('./companyAccessService').assertJob(access, currentJob);
+      if (currentJob) require('./companyAccessService').assertJob(access, currentJob, 'operar');
     }
     if (!currentJob || (!access && currentJob.owner_sub !== owner) || currentJob.status === 'Encerrada'
       || cycleOf(currentJob) !== applicationCycle(record) || !current || current.updatedAt !== record.updatedAt) {

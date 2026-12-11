@@ -90,7 +90,7 @@ async function verifyUploadedCv(cv) {
 async function createDownload(auth, id) {
   if (auth?.accountType !== 'COMPANY') throw new ForbiddenError('Company account required');
   const companyAccess = require('../services/companyAccessService');
-  const access = companyAccess.requireManager(await companyAccess.context(auth));
+  const access = await companyAccess.context(auth);
   const candidate = await createLocalEntityService('candidate').findById(id);
   if (!candidate.guid_vaga) throw new NotFoundError('CV not found');
   const job = await createLocalEntityService('job').findById(candidate.guid_vaga);

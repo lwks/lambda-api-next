@@ -52,7 +52,7 @@ async function listCandidatesByJobGuids(req, res, next) {
       throw new ValidationError('guid_vaga must contain at least one non-empty string');
     }
     const jobByGuid = new Map();
-    const access = companyAccess.requireManager(await companyAccess.context(req.auth));
+    const access = await companyAccess.context(req.auth);
     for (const guid of normalizedJobGuids) {
       const job = await jobService.findById(guid, { consistentRead: true });
       companyAccess.assertJob(access, job);

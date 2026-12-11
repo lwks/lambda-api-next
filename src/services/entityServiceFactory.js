@@ -147,6 +147,7 @@ function createEntityService(entityType, providedTableName) {
       let jobGuard;
       if (entityType === 'job') {
         const lifecycle = require('./jobLifecycleService');
+        if (options.access) require('./companyAccessService').assertJob(options.access, item, 'gerenciar');
         if (item.status === 'Encerrada' || (options.expectedCycle !== undefined && options.expectedCycle !== lifecycle.cycleOf(item))) {
           throw Object.assign(new Error('A vaga mudou ou foi encerrada. Recarregue a página.'), { statusCode: 409 });
         }
@@ -193,6 +194,7 @@ function createEntityService(entityType, providedTableName) {
     try {
       const item = await findById(id);
       logger.info('Removing entity from DynamoDB', { entityType, tableName, id });
+      if (options.access && entityType === 'job') require('./companyAccessService').assertJob(options.access, item, 'gerenciar');
       const jobGuard = options.access ? require('./jobLifecycleService').cycleCondition(item, { owner: options.access.sub, access: options.access }) : null;
       const command = {
         TableName: tableName,

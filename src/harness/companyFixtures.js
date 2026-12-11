@@ -9,8 +9,8 @@ const members = [
 
 function records() {
   return [
-    { pk: `EMPRESA#${empresaId}`, empresa_id: empresaId, nome: 'Empresa Compartilhada Local', situacao: 'ATIVA' },
-    { pk: 'EMPRESA#outside-team', empresa_id: 'outside-team', nome: 'Outra Empresa Local', situacao: 'ATIVA' },
+    { pk: `EMPRESA#${empresaId}`, empresa_id: empresaId, nome: 'Empresa Compartilhada Local', situacao: 'ATIVA', hiring_manager_subs: ['manager-a', 'manager-b'], recruiter_subs: ['recruiter'] },
+    { pk: 'EMPRESA#outside-team', empresa_id: 'outside-team', nome: 'Outra Empresa Local', situacao: 'ATIVA', hiring_manager_subs: ['outside-manager'], recruiter_subs: [] },
     ...members.map(member => ({ ...member, pk: `MEMBRO#${member.sub}`, situacao: 'ATIVO' })),
   ];
 }

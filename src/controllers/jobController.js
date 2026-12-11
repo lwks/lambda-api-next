@@ -10,7 +10,7 @@ const lifecycle = require('../services/jobLifecycleService');
 const companyAccess = require('../services/companyAccessService');
 
 const protectedFields = ['owner_sub', 'status', 'ciclo_atual', 'encerrada_em', 'reaberta_em', 'motivo_encerramento', 'papeis_responsaveis',
-  'empresa_id', 'gestor_responsavel_sub', 'gestor_responsavel_nome', 'permissoes', 'entityType', 'id', 'createdAt', 'updatedAt'];
+  'empresa_id', 'gestor_responsavel_sub', 'gestor_responsavel_nome', 'recrutador_responsavel_sub', 'recrutador_responsavel_nome', 'versao_responsaveis', 'permissoes', 'entityType', 'id', 'createdAt', 'updatedAt'];
 function editableJob(body) {
   return Object.fromEntries(Object.entries(body || {}).filter(([field]) => !protectedFields.includes(field)));
 }
@@ -25,7 +25,7 @@ function responsibleRoles(value) {
 }
 
 function publicJob(job) {
-  const { motivo_encerramento, papeis_responsaveis, empresa_id, owner_sub, gestor_responsavel_sub, gestor_responsavel_nome, permissoes, ...visible } = job;
+  const { motivo_encerramento, papeis_responsaveis, empresa_id, owner_sub, gestor_responsavel_sub, gestor_responsavel_nome, recrutador_responsavel_sub, recrutador_responsavel_nome, versao_responsaveis, permissoes, ...visible } = job;
   return visible;
 }
 
@@ -39,7 +39,8 @@ async function createJob(req, res, next) {
     if (!req.auth?.sub) throw new ValidationError('Authenticated company identity missing');
     const access = companyAccess.requireManager(await companyAccess.context(req.auth));
     const responsible = access.member
-      ? await companyAccess.responsible(access, req.body.gestor_responsavel_sub || req.auth.sub) : null;
+      ? await companyAccess.responsible(access, req.body.gestor_responsavel_sub) : null;
+    const recruiter = access.member ? await companyAccess.responsible(access, req.body.recrutador_responsavel_sub, 'RECRUTADOR') : null;
     logger.info('Validation succeeded for job creation');
     const job = await jobService.create({
       ...editableJob(req.body),
@@ -47,8 +48,8 @@ async function createJob(req, res, next) {
       owner_sub: req.auth.sub,
       status: 'Aberto',
       ciclo_atual: 1,
-      ...(responsible ? { empresa_id: access.member.empresa_id, gestor_responsavel_sub: responsible.sub } : {}),
-    }, { access, responsible });
+      ...(responsible ? { empresa_id: access.member.empresa_id, gestor_responsavel_sub: responsible.sub, recrutador_responsavel_sub: recruiter.sub, versao_responsaveis: 0 } : {}),
+    }, { access, responsible: responsible ? [responsible, recruiter] : undefined });
     logger.info('Job persisted in DynamoDB', { jobId: job.id });
     return created(res, await companyAccess.privateJob(access, job));
   } catch (error) {
@@ -138,14 +139,15 @@ async function updateJob(req, res, next) {
     logger.info('Received request to update job', { params: req.params, requestId: req.authRequestId });
     const { guid_id, ...updates } = editableJob(req.body);
     const existing = await jobService.findById(req.params.id, { consistentRead: true });
-    const access = await companyAccess.authorizeJob(req.auth, existing);
+    const access = await companyAccess.authorizeJob(req.auth, existing, 'gerenciar');
     if (existing.status === 'Encerrada') {
       const conflict = new Error('Closed vacancies cannot be changed');
       conflict.statusCode = 409;
       throw conflict;
     }
-    const job = await jobService.update(req.params.id, updates, { expectedCycle: lifecycle.cycleOf(existing),
-      ownerSub: access.member ? undefined : req.auth?.sub, access });
+    const job = access.member
+      ? await require('../services/jobAssignmentService').save(access, existing, req.body, updates)
+      : await jobService.update(req.params.id, updates, { expectedCycle: lifecycle.cycleOf(existing), ownerSub: req.auth?.sub, access });
     logger.info('Job updated in DynamoDB', { jobId: job.id });
     return success(res, await companyAccess.privateJob(access, job));
   } catch (error) {
@@ -162,7 +164,7 @@ async function deleteJob(req, res, next) {
   try {
     logger.info('Received request to delete job', { params: req.params });
     const existing = await jobService.findById(req.params.id, { consistentRead: true });
-    const access = await companyAccess.authorizeJob(req.auth, existing);
+    const access = await companyAccess.authorizeJob(req.auth, existing, 'gerenciar');
     if (existing.owner_sub !== access.sub) throw new ForbiddenError('Somente o autor pode excluir a vaga.');
     if (existing.status === 'Encerrada') {
       const conflict = new Error('Closed vacancies cannot be deleted');
@@ -189,32 +191,24 @@ async function getPrivateJob(req, res, next) {
 
 async function changeResponsible(req, res, next) {
   try {
-    if (Object.keys(req.body || {}).some(key => key !== 'gestor_responsavel_sub')) throw new ValidationError('Informe somente o gestor responsavel.');
+    if (Object.keys(req.body || {}).some(key => !['gestor_responsavel_sub', 'recrutador_responsavel_sub', 'versao_responsaveis'].includes(key))) throw new ValidationError('Informe somente os responsáveis e sua versão.');
+    const job = await jobService.findById(req.params.id, { consistentRead: true });
+    const access = await companyAccess.authorizeJob(req.auth, job, 'gerenciar');
+    const updated = await require('../services/jobAssignmentService').save(access, job, req.body);
+    return success(res, await companyAccess.privateJob(access, updated));
+  } catch (error) { return next(error); }
+}
+
+async function assignmentHistory(req, res, next) {
+  try {
     const job = await jobService.findById(req.params.id, { consistentRead: true });
     const access = await companyAccess.authorizeJob(req.auth, job);
-    const target = await companyAccess.responsible(access, req.body?.gestor_responsavel_sub);
-    const updatedAt = new Date().toISOString();
-    if (require('../harness/config').isLocalHarness()) {
-      const store = require('../harness/store');
-      const db = store.read();
-      companyAccess.assertLocal(access, db, target);
-      const current = db.job.find(item => item.guid_id === job.guid_id);
-      companyAccess.assertJob(access, current);
-      Object.assign(current, { gestor_responsavel_sub: target.sub, updatedAt });
-      store.save(db);
-    } else {
-      await companyAccess.write(access, [{ Update: {
-        TableName: TABLE_NAMES.job, Key: { guid_id: job.guid_id },
-        ConditionExpression: 'attribute_exists(guid_id) AND empresa_id = :empresa',
-        UpdateExpression: 'SET gestor_responsavel_sub = :sub, updatedAt = :now',
-        ExpressionAttributeValues: { ':empresa': access.member.empresa_id, ':sub': target.sub, ':now': updatedAt },
-      } }], target);
-    }
-    return success(res, await companyAccess.privateJob(access, { ...job, gestor_responsavel_sub: target.sub, updatedAt }));
+    return success(res, await require('../services/jobAssignmentService').history(access, job, req.query.before));
   } catch (error) { return next(error); }
 }
 
 module.exports = {
+  assignmentHistory,
   getPrivateJob,
   changeResponsible,
   createJob,

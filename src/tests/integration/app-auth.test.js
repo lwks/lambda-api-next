@@ -12,6 +12,7 @@ jest.mock('../../controllers/jobController', () => ({
   updateJob: (req, res) => res.json({ data: { route: 'updateJob', auth: req.auth || null } }),
   deleteJob: (req, res) => res.status(204).send(),
   getPrivateJob: (req, res) => res.json({ data: { route: 'getPrivateJob' } }),
+  assignmentHistory: (req, res) => res.json({ data: { items: [] } }),
   changeResponsible: (req, res) => res.json({ data: { route: 'changeResponsible' } }),
 }));
 
