@@ -41,4 +41,4 @@ async function createEmail(req, res, next) {
   }
 }
 
-module.exports = { createEmail };
+module.exports = { createEmail, validateMessage };

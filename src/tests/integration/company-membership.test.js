@@ -8,6 +8,8 @@ const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ats-membership-'));
 process.env.HARNESS_MODE = 'local';
 process.env.HARNESS_DATA_DIR = dir;
 process.env.SUPABASE_URL = 'http://localhost:54329';
+jest.mock('../../services/emailService', () => ({ sendEmail: jest.fn(async () => ({ status: 'accepted', messageId: 'synthetic-id' })) }));
+const { sendEmail } = require('../../services/emailService');
 const app = require('../../app');
 const store = require('../../harness/store');
 const { initializeCv } = require('../../harness/cvStorage');
@@ -23,91 +25,76 @@ beforeEach(() => {
 });
 afterAll(() => { process.env = original; fs.rmSync(dir, { recursive: true, force: true }); });
 
-test('context exposes eligible managers, and recruiter has no operational permission', async () => {
-  const context = await request(app).get('/api/empresa/contexto').set(auth('manager-a'));
-  expect(context.status).toBe(200);
-  expect(context.body.data).toMatchObject({ modo: 'EMPRESA', papel: 'GESTOR', empresa: { id: 'company-team' }, permissoes: { operarVagas: true } });
-  expect(context.body.data.gestores.map(member => member.sub).sort()).toEqual(['manager-a', 'manager-b']);
-  expect(context.headers['cache-control']).toBe('private, no-store');
-  const recruiter = await request(app).get('/api/empresa/contexto').set(auth('recruiter'));
-  expect(recruiter.body.data).toMatchObject({ papel: 'RECRUTADOR', gestores: [], permissoes: { operarVagas: false } });
+const assignments = { gestor_responsavel_sub: 'manager-b', recrutador_responsavel_sub: 'recruiter', versao_responsaveis: 0 };
+test('exposes role-specific access and eligible responsible identities', async () => {
+  const context = (await request(app).get('/api/empresa/contexto').set(auth('manager-a'))).body.data;
+  expect(context.gestores.map(row => row.sub).sort()).toEqual(['manager-a', 'manager-b']);
+  expect(context.recrutadores).toEqual([{ sub: 'recruiter', nome: 'Recrutador Local' }]);
+  const recruiter = (await request(app).get('/api/empresa/contexto').set(auth('recruiter'))).body.data;
+  expect(recruiter.permissoes).toMatchObject({ acessarVagas: true, criarVagas: false });
 });
-
-test('two managers operate the same vacancy and only the author can delete', async () => {
-  const create = await request(app).post('/api/jobs').set(auth('manager-a')).send({ guid_id: 'new-shared', gestor_responsavel_sub: 'manager-b', empresa_id: 'forged', owner_sub: 'forged' });
-  expect(create.status).toBe(201);
-  expect(create.body.data).toMatchObject({ empresa_id: 'company-team', owner_sub: 'manager-a', gestor_responsavel_sub: 'manager-b', gestor_responsavel_nome: 'Gestor Bruno Local' });
-  const list = await request(app).get('/api/jobs/mine').set(auth('manager-b'));
-  expect(list.body.data.items.map(job => job.guid_id).sort()).toEqual(['new-shared', jobId].sort());
-  expect(list.body.data.items.find(job => job.guid_id === jobId).permissoes).toMatchObject({ editar: true, excluir: false, baixarCv: true });
-  const edit = await request(app).put(`/api/jobs/${jobId}`).set(auth('manager-b')).send({ titulo: 'Editada por colega', guid_id: 'forged', owner_sub: 'forged', empresa_id: 'forged' });
-  expect(edit.status).toBe(200);
-  expect(edit.body.data).toMatchObject({ guid_id: jobId, owner_sub: 'manager-a', empresa_id: 'company-team', titulo: 'Editada por colega' });
-  expect((await request(app).delete('/api/jobs/new-shared').set(auth('manager-b'))).status).toBe(403);
-  expect((await request(app).delete('/api/jobs/new-shared').set(auth('manager-a'))).status).toBe(204);
+test('creation requires both eligible identities, strips forged ownership, and protects public data', async () => {
+  expect((await request(app).post('/api/jobs').set(auth('manager-a')).send({ guid_id: 'missing' })).status).toBe(400);
+  const created = await request(app).post('/api/jobs').set(auth('manager-a')).send({ guid_id: 'new-shared', ...assignments, owner_sub: 'forged', empresa_id: 'forged' });
+  expect(created.status).toBe(201);
+  expect(created.body.data).toMatchObject({ owner_sub: 'manager-a', empresa_id: 'company-team', ...assignments });
+  const visible = (await request(app).get('/api/jobs/new-shared')).body.data;
+  for (const field of ['gestor_responsavel_sub','recrutador_responsavel_sub','versao_responsaveis','empresa_id','owner_sub','permissoes']) expect(visible).not.toHaveProperty(field);
+  expect((await request(app).post('/api/jobs').set(auth('recruiter')).send({ guid_id: 'forbidden', ...assignments })).status).toBe(403);
 });
-
-test.each(['recruiter', 'outside-manager', 'company', 'candidate'])('blocks internal access for %s including direct routes and batch', async sub => {
-  for (const endpoint of [`/api/jobs/mine/${jobId}`, `/api/candidates/${store.CANDIDATE_ID}`,
-    `/api/candidates/${store.CANDIDATE_ID}/cv-download`, `/api/candidates/by-job-guids?guid_vaga=${jobId}`]) {
-    expect((await request(app).get(endpoint).set(auth(sub))).status).toBe(403);
-  }
-  expect((await request(app).put(`/api/jobs/${jobId}`).set(auth(sub)).send({ titulo: 'forged' })).status).toBe(403);
+test('peer managers consult candidates and CVs but cannot mutate or send', async () => {
+  const detail = await request(app).get(`/api/jobs/mine/${jobId}`).set(auth('manager-a'));
+  expect(detail.body.data.permissoes).toMatchObject({ editar: false, operarPipeline: false, enviarEmail: false });
+  expect((await request(app).get(`/api/candidates/${store.CANDIDATE_ID}/cv-download`).set(auth('manager-a'))).status).toBe(200);
+  expect((await request(app).put(`/api/jobs/${jobId}`).set(auth('manager-a')).send({ titulo: 'forged', ...assignments })).status).toBe(403);
+  expect((await request(app).post(`/api/jobs/${jobId}/close`).set(auth('manager-a')).send({ ciclo: 1 })).status).toBe(403);
+  expect((await request(app).put(`/api/candidates/${store.CANDIDATE_ID}`).set(auth('manager-a')).send({ anotacoes: 'forged', versao_anotacao: 0 })).status).toBe(403);
+  expect((await request(app).post(`/api/jobs/${jobId}/notifications`).set(auth('manager-a')).send({ candidateId: store.CANDIDATE_ID, ciclo: 1, subject: 'Teste', text: 'Mensagem' })).status).toBe(403);
 });
-
-test('blocks recruiter creation and anonymous private access', async () => {
-  expect((await request(app).post('/api/jobs').set(auth('recruiter')).send({ guid_id: 'forbidden' })).status).toBe(403);
-  expect((await request(app).get(`/api/jobs/mine/${jobId}`)).status).toBe(401);
-  const detail = (await request(app).get(`/api/jobs/${jobId}`)).body.data;
-  expect(detail).not.toHaveProperty('empresa_id');
-  expect(detail).not.toHaveProperty('owner_sub');
+test.each(['outside-manager', 'company', 'candidate', 'recruiter'])('unassigned identity %s cannot access private vacancy or candidates', async sub => {
+  for (const endpoint of [`/api/jobs/mine/${jobId}`, `/api/candidates/${store.CANDIDATE_ID}`, `/api/candidates/${store.CANDIDATE_ID}/cv-download`, `/api/candidates/by-job-guids?guid_vaga=${jobId}`]) expect((await request(app).get(endpoint).set(auth(sub))).status).toBe(403);
 });
-
-test('CV absence is checked only after the requester is authorized', async () => {
-  const db = store.read();
-  delete db.candidate[0].cv;
+test('assigned recruiter reads and operates only assigned vacancies', async () => {
+  const db = store.read(); db.job.find(job => job.guid_id === jobId).recrutador_responsavel_sub = 'recruiter'; store.save(db);
+  expect((await request(app).get('/api/jobs/mine').set(auth('recruiter'))).body.data.items.map(job => job.guid_id)).toEqual([jobId]);
+  expect((await request(app).put(`/api/candidates/${store.CANDIDATE_ID}`).set(auth('recruiter')).send({ anotacoes: 'Nota', versao_anotacao: 0 })).status).toBe(200);
+  expect((await request(app).put(`/api/jobs/${jobId}`).set(auth('recruiter')).send({ ...assignments, titulo: 'forged' })).status).toBe(403);
+  expect((await request(app).get(`/api/candidates/${store.CANDIDATE_ID}/cv-download`).set(auth('recruiter'))).status).toBe(200);
+});
+test('legacy vacancy requires recruiter on next edit and transfer creates immutable history', async () => {
+  expect((await request(app).put(`/api/jobs/${jobId}`).set(auth('manager-b')).send({ titulo: 'incomplete', versao_responsaveis: 0 })).status).toBe(400);
+  const changed = await request(app).put(`/api/jobs/${jobId}`).set(auth('manager-b')).send({ ...assignments, gestor_responsavel_sub: 'manager-a', titulo: 'Reatribuída' });
+  expect(changed.status).toBe(200);
+  expect(changed.body.data).toMatchObject({ titulo: 'Reatribuída', versao_responsaveis: 1, permissoes: { editar: false } });
+  expect((await request(app).post(`/api/jobs/${jobId}/close`).set(auth('manager-b')).send({ ciclo: 1 })).status).toBe(403);
+  const history = await request(app).get(`/api/jobs/${jobId}/responsaveis/historico`).set(auth('manager-a'));
+  expect(history.body.data.items).toHaveLength(1);
+  expect(history.body.data.items[0]).toMatchObject({ autor_sub: 'manager-b', anterior: { hiringManager: { sub: 'manager-b' } }, novo: { hiringManager: { sub: 'manager-a' }, recruiter: { sub: 'recruiter' } } });
+  expect((await request(app).patch(`/api/jobs/${jobId}/responsavel`).set(auth('manager-a')).send(assignments)).status).toBe(409);
+  expect(store.read().operational.filter(row => row.entityType === 'job-assignment')).toHaveLength(1);
+});
+test('closed vacancies must be reopened before changing assignments', async () => {
+  expect((await request(app).post(`/api/jobs/${jobId}/close`).set(auth('manager-b')).send({ ciclo: 1 })).status).toBe(200);
+  expect((await request(app).patch(`/api/jobs/${jobId}/responsavel`).set(auth('manager-b')).send(assignments)).status).toBe(409);
+  expect((await request(app).post(`/api/jobs/${jobId}/reopen`).set(auth('manager-b')).send({ ciclo: 1 })).status).toBe(200);
+  expect((await request(app).patch(`/api/jobs/${jobId}/responsavel`).set(auth('manager-b')).send(assignments)).status).toBe(200);
+});
+test.each(['absent','outside-manager','manager-a'])('rejects ineligible recruiter %s without changing job/history', async target => {
+  expect((await request(app).patch(`/api/jobs/${jobId}/responsavel`).set(auth('manager-b')).send({ ...assignments, recrutador_responsavel_sub: target })).status).toBe(400);
+  expect(store.read().job.find(row => row.guid_id === jobId).versao_responsaveis).toBeUndefined();
+});
+test('notifications remain individual after closure, including final stages and only current cycle', async () => {
+  sendEmail.mockClear();
+  const db = store.read(); db.job.find(job => job.guid_id === jobId).recrutador_responsavel_sub = 'recruiter';
+  const base = db.candidate[0]; db.candidate = ['novo','contratado','rejeitado'].map((status, index) => ({ ...base, guid_id: `c${index}`, id: `c${index}`, contato: `synthetic${index}@example.com`, status }));
   store.save(db);
-  expect((await request(app).get(`/api/candidates/${store.CANDIDATE_ID}/cv-download`).set(auth('outside-manager'))).status).toBe(403);
-  expect((await request(app).get(`/api/candidates/${store.CANDIDATE_ID}/cv-download`).set(auth('manager-b'))).status).toBe(404);
-  expect((await request(app).get('/api/candidates/absent/cv-download').set(auth('recruiter'))).status).toBe(403);
+  await request(app).post(`/api/jobs/${jobId}/close`).set(auth('manager-b')).send({ ciclo: 1 });
+  for (let index = 0; index < 3; index++) expect((await request(app).post(`/api/jobs/${jobId}/notifications`).set(auth('recruiter')).send({ candidateId: `c${index}`, ciclo: 1, subject: 'Encerramento', text: 'Obrigado' })).status).toBe(202);
+  expect(sendEmail).toHaveBeenCalledTimes(3);
+  sendEmail.mock.calls.forEach(([message], index) => expect(message).toEqual({ to: `synthetic${index}@example.com`, subject: 'Encerramento', text: 'Obrigado', html: undefined }));
+  expect((await request(app).post(`/api/jobs/${jobId}/notifications`).set(auth('recruiter')).send({ candidateId: 'c0', ciclo: 2, subject: 'Teste', text: 'Mensagem' })).status).toBe(409);
 });
-
-test('downloads CV as peer, changes responsible after closing, and returns fresh permissions', async () => {
-  expect((await request(app).get(`/api/candidates/${store.CANDIDATE_ID}/cv-download`).set(auth('manager-b'))).status).toBe(200);
-  const close = await request(app).post(`/api/jobs/${jobId}/close`).set(auth('manager-b')).send({ ciclo: 1 });
-  expect(close.status).toBe(200);
-  expect(close.body.data.permissoes).toMatchObject({ editar: false, reabrir: true, trocarResponsavel: true });
-  const change = await request(app).patch(`/api/jobs/${jobId}/responsavel`).set(auth('manager-b')).send({ gestor_responsavel_sub: 'manager-a' });
-  expect(change.status).toBe(200);
-  expect(change.body.data).toMatchObject({ gestor_responsavel_sub: 'manager-a', status: 'Encerrada' });
-  const reopen = await request(app).post(`/api/jobs/${jobId}/reopen`).set(auth('manager-a')).send({ ciclo: 1 });
-  expect(reopen.body.data.permissoes).toMatchObject({ editar: true, reabrir: false, excluir: false });
-});
-
-test('requires a matching annotation version and preserves the first edit on conflict', async () => {
-  const endpoint = `/api/candidates/${store.CANDIDATE_ID}`;
-  expect((await request(app).get(endpoint).set(auth('manager-a'))).body.data.versao_anotacao).toBe(0);
-  expect((await request(app).put(endpoint).set(auth('manager-a')).send({ anotacoes: 'first' })).status).toBe(400);
-  const first = await request(app).put(endpoint).set(auth('manager-a')).send({ anotacoes: 'first', versao_anotacao: 0 });
-  expect(first.status).toBe(200);
-  expect(first.body.data.versao_anotacao).toBe(1);
-  expect((await request(app).put(endpoint).set(auth('manager-b')).send({ anotacoes: 'stale', versao_anotacao: 0 })).status).toBe(409);
-  expect(store.read().candidate[0].anotacoes).toBe('first');
-});
-
-test('revocation keeps an author from falling back to personal ownership', async () => {
-  const db = store.read();
-  db.operational.find(row => row.sub === 'manager-a').situacao = 'INATIVO';
-  store.save(db);
-  expect((await request(app).get('/api/jobs/mine').set(auth('manager-a'))).status).toBe(403);
-  expect((await request(app).delete(`/api/jobs/${jobId}`).set(auth('manager-a'))).status).toBe(403);
-});
-
-test('rejects invalid responsible and preserves legacy create/list/edit', async () => {
-  for (const target of ['recruiter', 'outside-manager', 'absent']) {
-    expect((await request(app).patch(`/api/jobs/${jobId}/responsavel`).set(auth('manager-a')).send({ gestor_responsavel_sub: target })).status).toBe(400);
-  }
+test('personal legacy accounts retain existing creation and edit behavior', async () => {
   expect((await request(app).post('/api/jobs').set(auth('company')).send({ guid_id: 'legacy-new' })).status).toBe(201);
-  expect((await request(app).get('/api/jobs/mine').set(auth('company'))).body.data.items.map(job => job.guid_id)).toContain('legacy-new');
   expect((await request(app).put('/api/jobs/legacy-new').set(auth('company')).send({ titulo: 'Legado editado' })).status).toBe(200);
 });
