@@ -3,6 +3,7 @@ jest.mock('../../auth/accessTokenVerifier', () => ({
 }));
 
 jest.mock('../../controllers/jobController', () => ({
+  responsibleOptions: (req, res) => res.json({ data: { gestores: [], recrutadores: [] } }),
   createJob: (req, res) => res.status(201).json({ data: { route: 'createJob', auth: req.auth || null } }),
   listJobs: (req, res) => res.json({ data: { route: 'listJobs' } }),
   listCompanyJobs: (req, res) => res.json({ data: { route: 'listCompanyJobs', auth: req.auth || null } }),

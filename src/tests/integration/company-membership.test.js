@@ -29,7 +29,7 @@ const assignments = { gestor_responsavel_sub: 'manager-b', recrutador_responsave
 test('exposes role-specific access and eligible responsible identities', async () => {
   const context = (await request(app).get('/api/empresa/contexto').set(auth('manager-a'))).body.data;
   expect(context.gestores.map(row => row.sub).sort()).toEqual(['manager-a', 'manager-b']);
-  expect(context.recrutadores).toEqual([{ sub: 'recruiter', nome: 'Recrutador Local' }]);
+  expect(context.recrutadores).toEqual([{ sub: 'recruiter', nome: 'Recrutador Local' }, { sub: 'recruiter-b', nome: 'Recrutadora Beatriz Local' }]);
   const recruiter = (await request(app).get('/api/empresa/contexto').set(auth('recruiter'))).body.data;
   expect(recruiter.permissoes).toMatchObject({ acessarVagas: true, criarVagas: false });
 });
@@ -58,7 +58,7 @@ test('assigned recruiter reads and operates only assigned vacancies', async () =
   const db = store.read(); db.job.find(job => job.guid_id === jobId).recrutador_responsavel_sub = 'recruiter'; store.save(db);
   expect((await request(app).get('/api/jobs/mine').set(auth('recruiter'))).body.data.items.map(job => job.guid_id)).toEqual([jobId]);
   expect((await request(app).put(`/api/candidates/${store.CANDIDATE_ID}`).set(auth('recruiter')).send({ anotacoes: 'Nota', versao_anotacao: 0 })).status).toBe(200);
-  expect((await request(app).put(`/api/jobs/${jobId}`).set(auth('recruiter')).send({ ...assignments, titulo: 'forged' })).status).toBe(403);
+  expect((await request(app).put(`/api/jobs/${jobId}`).set(auth('recruiter')).send({ ...assignments, titulo: 'Editada pelo Recruiter' })).status).toBe(200);
   expect((await request(app).get(`/api/candidates/${store.CANDIDATE_ID}/cv-download`).set(auth('recruiter'))).status).toBe(200);
 });
 test('legacy vacancy requires recruiter on next edit and transfer creates immutable history', async () => {
@@ -97,4 +97,71 @@ test('notifications remain individual after closure, including final stages and 
 test('personal legacy accounts retain existing creation and edit behavior', async () => {
   expect((await request(app).post('/api/jobs').set(auth('company')).send({ guid_id: 'legacy-new' })).status).toBe(201);
   expect((await request(app).put('/api/jobs/legacy-new').set(auth('company')).send({ titulo: 'Legado editado' })).status).toBe(200);
+});
+
+test.each(['put', 'patch'])('recruiter self replacement via %s commits with minimal confirmation', async method => {
+  const db = store.read();
+  db.job.find(job => job.guid_id === jobId).recrutador_responsavel_sub = 'recruiter';
+  const person = db.operational.find(row => row.pk === 'MEMBRO#recruiter');
+  db.operational.push({ ...person, pk: 'MEMBRO#recruiter-next', sub: 'recruiter-next', nome: 'Próximo Recruiter' });
+  db.operational.find(row => row.pk === 'EMPRESA#company-team').recruiter_subs.push('recruiter-next');
+  store.save(db);
+  expect((await request(app).get(`/api/jobs/${jobId}/responsaveis/opcoes`).set(auth('recruiter'))).body.data.recrutadores).toHaveLength(3);
+  expect((await request(app).delete(`/api/jobs/${jobId}`).set(auth('recruiter'))).status).toBe(403);
+  const endpoint = `/api/jobs/${jobId}` + (method === 'patch' ? '/responsavel' : '');
+  const result = await request(app)[method](endpoint).set(auth('recruiter')).send({ ...assignments, recrutador_responsavel_sub: 'recruiter-next' });
+  expect(result.status).toBe(200);
+  expect(result.body.data).toEqual({ saved: true, accessLost: true });
+  expect((await request(app).get(`/api/jobs/mine/${jobId}`).set(auth('recruiter'))).status).toBe(403);
+  expect((await request(app).get(`/api/jobs/${jobId}/responsaveis/opcoes`).set(auth('recruiter'))).status).toBe(403);
+  const current = (await request(app).get(`/api/jobs/mine/${jobId}`).set(auth('manager-a'))).body.data;
+  expect(current.recrutador_responsavel_nome).toBe('Próximo Recruiter');
+  expect(current.owner_sub).toBe('manager-a');
+  expect(store.read().operational.filter(row => row.entityType === 'job-assignment')).toHaveLength(1);
+});
+
+test('assigned recruiter closes and reopens; missing display name stays null', async () => {
+  const db = store.read();
+  db.job.find(job => job.guid_id === jobId).recrutador_responsavel_sub = 'recruiter';
+  db.operational.find(row => row.pk === 'MEMBRO#recruiter').nome = ' ';
+  store.save(db);
+  const detail = await request(app).get(`/api/jobs/mine/${jobId}`).set(auth('manager-a'));
+  expect(detail.body.data.recrutador_responsavel_nome).toBeNull();
+  expect((await request(app).post(`/api/jobs/${jobId}/close`).set(auth('recruiter')).send({ ciclo: 1 })).status).toBe(200);
+  expect((await request(app).post(`/api/jobs/${jobId}/reopen`).set(auth('recruiter')).send({ ciclo: 1 })).status).toBe(200);
+});
+
+test('concurrent HM and Recruiter changes share one version and one atomic audit event', async () => {
+  const db = store.read();
+  db.job.find(row => row.guid_id === jobId).recrutador_responsavel_sub = 'recruiter';
+  store.save(db);
+  const responses = await Promise.all([
+    request(app).patch(`/api/jobs/${jobId}/responsavel`).set(auth('manager-b')).send({ ...assignments, recrutador_responsavel_sub: 'recruiter-b' }),
+    request(app).patch(`/api/jobs/${jobId}/responsavel`).set(auth('recruiter')).send({ ...assignments, gestor_responsavel_sub: 'manager-a' }),
+  ]);
+  expect(responses.filter(response => response.status === 200)).toHaveLength(1);
+  expect([403, 409]).toContain(responses.find(response => response.status !== 200).status);
+  const final = store.read();
+  const current = final.job.find(row => row.guid_id === jobId);
+  const events = final.operational.filter(row => row.entityType === 'job-assignment');
+  expect(current.versao_responsaveis).toBe(1);
+  expect(events).toHaveLength(1);
+  expect(events[0].novo.recruiter.sub).toBe(current.recrutador_responsavel_sub);
+  expect(events[0].novo.hiringManager.sub).toBe(current.gestor_responsavel_sub);
+});
+
+test('membership revoked before local commit rejects with 403 and writes no audit', async () => {
+  const accessService = require('../../services/companyAccessService');
+  const assignmentsService = require('../../services/jobAssignmentService');
+  const db = store.read();
+  const job = db.job.find(row => row.guid_id === jobId);
+  job.recrutador_responsavel_sub = 'recruiter';
+  store.save(db);
+  const access = await accessService.context('recruiter');
+  db.operational.find(row => row.pk === 'MEMBRO#recruiter').situacao = 'INATIVO';
+  store.save(db);
+  await expect(assignmentsService.save(access, job, { ...assignments, recrutador_responsavel_sub: 'recruiter-b' })).rejects.toMatchObject({ statusCode: 403 });
+  const final = store.read();
+  expect(final.job.find(row => row.guid_id === jobId).recrutador_responsavel_sub).toBe('recruiter');
+  expect(final.operational.filter(row => row.entityType === 'job-assignment')).toHaveLength(0);
 });

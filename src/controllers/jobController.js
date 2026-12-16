@@ -103,7 +103,7 @@ async function closeJob(req, res, next) {
     if (reason !== undefined && (typeof reason !== 'string' || reason.trim().length > 1000)) {
       throw new ValidationError('motivo_encerramento must be a string of at most 1000 characters');
     }
-    const access = companyAccess.requireManager(await companyAccess.context(req.auth));
+    const access = await companyAccess.context(req.auth);
     const job = await lifecycle.transition(req.params.id, req.auth.sub, 'close', {
       reason: reason?.trim() || undefined, expectedCycle: req.body?.ciclo,
       access,
@@ -116,7 +116,7 @@ async function closeJob(req, res, next) {
 
 async function reopenJob(req, res, next) {
   try {
-    const access = companyAccess.requireManager(await companyAccess.context(req.auth));
+    const access = await companyAccess.context(req.auth);
     const job = await lifecycle.transition(req.params.id, req.auth?.sub, 'reopen', { expectedCycle: req.body?.ciclo, access });
     return success(res, await companyAccess.privateJob(access, job));
   } catch (error) { return next(error); }
@@ -149,7 +149,7 @@ async function updateJob(req, res, next) {
       ? await require('../services/jobAssignmentService').save(access, existing, req.body, updates)
       : await jobService.update(req.params.id, updates, { expectedCycle: lifecycle.cycleOf(existing), ownerSub: req.auth?.sub, access });
     logger.info('Job updated in DynamoDB', { jobId: job.id });
-    return success(res, await companyAccess.privateJob(access, job));
+    return success(res, await savedProjection(access, job));
   } catch (error) {
     logger.error('Failed to update job', {
       params: req.params,
@@ -164,7 +164,13 @@ async function deleteJob(req, res, next) {
   try {
     logger.info('Received request to delete job', { params: req.params });
     const existing = await jobService.findById(req.params.id, { consistentRead: true });
-    const access = await companyAccess.authorizeJob(req.auth, existing, 'gerenciar');
+    const access = companyAccess.requireManager(await companyAccess.authorizeJob(req.auth, existing, 'gerenciar'));
+    if (!companyAccess.permissions(access, existing).excluir) {
+      if (existing.status === 'Encerrada' && existing.owner_sub === access.sub) {
+        throw Object.assign(new Error('Closed vacancies cannot be deleted'), { statusCode: 409 });
+      }
+      throw new ForbiddenError('Exclusão não permitida.');
+    }
     if (existing.owner_sub !== access.sub) throw new ForbiddenError('Somente o autor pode excluir a vaga.');
     if (existing.status === 'Encerrada') {
       const conflict = new Error('Closed vacancies cannot be deleted');
@@ -195,7 +201,27 @@ async function changeResponsible(req, res, next) {
     const job = await jobService.findById(req.params.id, { consistentRead: true });
     const access = await companyAccess.authorizeJob(req.auth, job, 'gerenciar');
     const updated = await require('../services/jobAssignmentService').save(access, job, req.body);
-    return success(res, await companyAccess.privateJob(access, updated));
+    return success(res, await savedProjection(access, updated));
+  } catch (error) { return next(error); }
+}
+
+async function savedProjection(previousAccess, job) {
+  try {
+    const access = await companyAccess.context(previousAccess.sub);
+    const current = await jobService.findById(job.guid_id, { consistentRead: true });
+    return await companyAccess.privateJob(access, current);
+  } catch (error) {
+    return { saved: true, accessLost: true };
+  }
+}
+
+async function responsibleOptions(req, res, next) {
+  try {
+    const job = await jobService.findById(req.params.id, { consistentRead: true });
+    const access = await companyAccess.authorizeJob(req.auth, job, 'gerenciar');
+    if (job.status === 'Encerrada') throw Object.assign(new Error('Reabra a vaga antes de trocar responsáveis.'), { statusCode: 409 });
+    const people = rows => rows.map(member => ({ sub: member.sub, nome: member.nome || 'Nome indisponível' }));
+    return success(res, { gestores: people(await companyAccess.managers(access)), recrutadores: people(await companyAccess.managers(access, 'RECRUTADOR')) });
   } catch (error) { return next(error); }
 }
 
@@ -208,6 +234,7 @@ async function assignmentHistory(req, res, next) {
 }
 
 module.exports = {
+  responsibleOptions,
   assignmentHistory,
   getPrivateJob,
   changeResponsible,

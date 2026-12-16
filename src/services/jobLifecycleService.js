@@ -143,7 +143,9 @@ async function transition(id, owner, action, { reason, expectedCycle, access } =
       require('./companyAccessService').assertLocal(access, db);
       if (current) require('./companyAccessService').assertJob(access, current, 'gerenciar');
     }
-    if (!current || (!access && current.owner_sub !== owner) || cycleOf(current) !== cycle || current.status !== job.status) {
+    if (!current || (!access && current.owner_sub !== owner) || cycleOf(current) !== cycle || current.status !== job.status
+      || current.updatedAt !== job.updatedAt || current.gestor_responsavel_sub !== job.gestor_responsavel_sub
+      || current.recrutador_responsavel_sub !== job.recrutador_responsavel_sub || current.versao_responsaveis !== job.versao_responsaveis) {
       throw conflict('A vaga mudou. Recarregue a página.');
     }
     db.jobCycle ||= [];
@@ -177,6 +179,10 @@ async function transition(id, owner, action, { reason, expectedCycle, access } =
       else await documentClient.send(new TransactWriteCommand({ TransactItems: actions }));
     }
     catch (error) {
+      if (access && error.statusCode === 409) {
+        const current = await jobs.findById(job.guid_id, { consistentRead: true });
+        await require('./companyAccessService').authorizeJob({ sub: access.sub }, current, 'gerenciar');
+      }
       if (error.name === 'TransactionCanceledException') throw conflict('A vaga mudou. Recarregue a página.');
       throw error;
     }
