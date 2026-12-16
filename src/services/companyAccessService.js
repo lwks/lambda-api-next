@@ -47,7 +47,7 @@ function assertJob(access, job, operation = 'consultar') {
   if (!permitted) throw new ForbiddenError('Vaga indisponivel para esta empresa.');
   const manager = (!access.member || access.member.papel === 'GESTOR') && (job.gestor_responsavel_sub || job.owner_sub) === access.sub;
   const operator = manager || (access.member?.papel === 'RECRUTADOR' && job.recrutador_responsavel_sub === access.sub);
-  if ((operation === 'gerenciar' && !manager) || (['operar', 'enviar'].includes(operation) && !operator)) {
+  if ((operation === 'gerenciar' && !operator) || (['operar', 'enviar'].includes(operation) && !operator)) {
     throw new ForbiddenError('Seu perfil pode apenas consultar esta vaga.');
   }
   return access;
@@ -119,16 +119,16 @@ function permissions(access, job) {
   const open = job.status !== 'Encerrada';
   const manager = (!access.member || access.member.papel === 'GESTOR') && (job.gestor_responsavel_sub || job.owner_sub) === access.sub;
   const operator = manager || (access.member?.papel === 'RECRUTADOR' && job.recrutador_responsavel_sub === access.sub);
-  return { editar: manager && open, encerrar: manager && open, reabrir: manager && !open,
+  return { editar: operator && open, encerrar: operator && open, reabrir: operator && !open,
     excluir: manager && open && (job.ciclo_atual || 1) === 1 && job.owner_sub === access.sub,
-    trocarResponsavel: manager && open && Boolean(access.member), baixarCv: true, operarPipeline: operator && open, enviarEmail: operator };
+    trocarResponsavel: operator && open && Boolean(access.member), baixarCv: true, operarPipeline: operator && open, enviarEmail: operator };
 }
 
 async function privateJob(access, job) {
   assertJob(access, job);
   const manager = job.gestor_responsavel_sub ? await getRecord(memberKey(job.gestor_responsavel_sub)) : null;
   const recruiter = job.recrutador_responsavel_sub ? await getRecord(memberKey(job.recrutador_responsavel_sub)) : null;
-  return { ...job, versao_responsaveis: job.versao_responsaveis || 0, recrutador_responsavel_nome: recruiter && recruiter.empresa_id === job.empresa_id ? recruiter.nome || recruiter.sub : null, gestor_responsavel_nome: manager && manager.empresa_id === job.empresa_id ? manager.nome || manager.sub : null,
+  return { ...job, versao_responsaveis: job.versao_responsaveis || 0, recrutador_responsavel_nome: recruiter && recruiter.empresa_id === job.empresa_id ? recruiter.nome?.trim() || null : null, gestor_responsavel_nome: manager && manager.empresa_id === job.empresa_id ? manager.nome || manager.sub : null,
     permissoes: permissions(access, job) };
 }
 
@@ -170,7 +170,7 @@ function assertLocal(access, db, target) {
   const member = db.operational?.find(row => row.pk === memberKey(access.sub));
   const company = member && db.operational?.find(row => row.pk === companyKey(member.empresa_id));
   const current = contextFromRecords(access.sub, member, company);
-  if (current.member?.empresa_id !== access.member?.empresa_id || current.modo !== access.modo || current.member?.papel !== access.member?.papel) throw conflict('O vinculo mudou.');
+  if (current.member?.empresa_id !== access.member?.empresa_id || current.modo !== access.modo || current.member?.papel !== access.member?.papel) throw new ForbiddenError('O vinculo mudou.');
   for (const person of (Array.isArray(target) ? target : target ? [target] : [])) {
     const row = db.operational?.find(item => item.pk === memberKey(person.sub));
     const allowed = company?.[person.papel === 'GESTOR' ? 'hiring_manager_subs' : 'recruiter_subs'];
@@ -191,4 +191,4 @@ async function write(access, actions, target) {
 }
 
 module.exports = { memberKey, companyKey, getRecord, context, requireManager, assertJob, authorizeJob, responsible,
-  indexedRecords, managers, listJobs, privateJob, publicContext, transactionChecks, assertLocal, write };
+  indexedRecords, managers, listJobs, permissions, privateJob, publicContext, transactionChecks, assertLocal, write };

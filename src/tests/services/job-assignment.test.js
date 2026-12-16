@@ -1,4 +1,4 @@
-jest.mock('../../services/companyAccessService', () => ({ assertJob: jest.fn(), responsible: jest.fn(), getRecord: jest.fn(), memberKey: sub => `MEMBRO#${sub}`, write: jest.fn() }));
+jest.mock('../../services/companyAccessService', () => ({ assertJob: jest.fn(), context: jest.fn(), responsible: jest.fn(), getRecord: jest.fn(), memberKey: sub => `MEMBRO#${sub}`, write: jest.fn() }));
 jest.mock('../../harness/config', () => ({ isLocalHarness: () => false }));
 const accessService = require('../../services/companyAccessService');
 const assignments = require('../../services/jobAssignmentService');
@@ -27,6 +27,7 @@ test('rejects stale assignment version before writing anything', async () => {
 });
 test('transaction rejection propagates without a separate history write', async () => {
   accessService.write.mockRejectedValue(Object.assign(new Error('Conflict'), { statusCode: 409 }));
+  accessService.context.mockRejectedValue(Object.assign(new Error('Conflict'), { statusCode: 409 }));
   await expect(assignments.save(access, job, { recrutador_responsavel_sub: 'recruiter', versao_responsaveis: 0 })).rejects.toMatchObject({ statusCode: 409 });
   expect(accessService.write).toHaveBeenCalledTimes(1);
 });

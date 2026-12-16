@@ -35,7 +35,9 @@ async function save(access, job, body, updates = {}) {
     accessService.assertLocal(access, db, [manager, recruiter]);
     const current = db.job.find(row => row.guid_id === job.guid_id);
     accessService.assertJob(access, current, 'gerenciar');
-    if (current.status === 'Encerrada' || versionOf(current) !== versionOf(job) || current.updatedAt !== job.updatedAt) throw conflict();
+    if (current.status === 'Encerrada' || versionOf(current) !== versionOf(job)
+      || current.updatedAt !== job.updatedAt || current.gestor_responsavel_sub !== job.gestor_responsavel_sub
+      || current.recrutador_responsavel_sub !== job.recrutador_responsavel_sub) throw conflict();
     if (changed && db.operational.some(row => row.pk === event.pk)) throw conflict();
     Object.assign(current, next);
     if (changed) db.operational.push(event);
@@ -51,7 +53,17 @@ async function save(access, job, body, updates = {}) {
       ConditionExpression: ConditionExpression + (job.updatedAt === undefined ? ' AND attribute_not_exists(updatedAt)' : ' AND #previousUpdated = :previousUpdated'),
       ExpressionAttributeNames, ExpressionAttributeValues } }];
     if (changed) actions.push({ Put: { TableName: TABLE_NAMES.operational, Item: event, ConditionExpression: 'attribute_not_exists(pk)' } });
-    await accessService.write(access, actions, [manager, recruiter]);
+    try {
+      await accessService.write(access, actions, [manager, recruiter]);
+    } catch (error) {
+      if (error.statusCode === 409) {
+        const currentAccess = await accessService.context(access.sub);
+        const { createEntityService } = require('./entityServiceFactory');
+        const current = await createEntityService('job', TABLE_NAMES.job).findById(job.guid_id, { consistentRead: true });
+        accessService.assertJob(currentAccess, current, 'gerenciar');
+      }
+      throw error;
+    }
   }
   return next;
 }
