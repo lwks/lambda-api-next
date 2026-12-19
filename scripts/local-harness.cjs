@@ -14,6 +14,7 @@ process.env.SUPABASE_PUBLISHABLE_KEY = 'e2e-public-key';
 
 const { dataDirectory, isLocalHarness } = require('../src/harness/config');
 isLocalHarness();
+process.env.BI_ALLOWED_USER_SUBS ??= 'company';
 const { read, save, seed } = require('../src/harness/store');
 const { initializeCv } = require('../src/harness/cvStorage');
 
@@ -29,7 +30,7 @@ async function main() {
     fs.unlinkSync(lock);
   }
   if (process.argv.includes('--reset')) {
-    save(seed());
+    save(seed({ includeBi: true }));
     // Only files in the dedicated upload directory are cleared.
     fs.rmSync(path.join(dataDirectory, 'uploads'), { recursive: true, force: true });
     initializeCv();
@@ -43,7 +44,7 @@ async function main() {
   });
   fs.writeFileSync(lock, String(process.pid), { flag: 'wx' });
   process.on('exit', () => { if (fs.existsSync(lock)) fs.unlinkSync(lock); });
-  read();
+  read({ includeBi: true });
   initializeCv();
   const server = require('../src/app').listen(Number(process.env.PORT), '127.0.0.1', () => {
     console.log(`Local API: http://localhost:${process.env.PORT} (JSON data, no AWS)`);

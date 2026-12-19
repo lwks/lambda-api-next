@@ -10,7 +10,7 @@ const JOB_ID = '11111111-1111-4111-8111-111111111111';
 const CANDIDATE_ID = '22222222-2222-4222-8222-222222222222';
 const COMPANY_SUB = 'company';
 
-function seed() {
+function seed({ includeBi = false } = {}) {
   const dates = { createdAt: '2026-01-01T12:00:00.000Z', updatedAt: '2026-01-01T12:00:00.000Z' };
   return {
     job: [{ ...dates, id: JOB_ID, guid_id: JOB_ID, entityType: 'job', owner_sub: COMPANY_SUB,
@@ -26,7 +26,23 @@ function seed() {
       cv: { key: `cvs/candidate/${CANDIDATE_ID}.pdf`, filename: 'curriculo-local.pdf', contentType: 'application/pdf' } }],
     company: [{ ...dates, id: 'local-company', cd_cnpj: '00000000000100', entityType: 'company', nome: 'Empresa Local' }],
     user: [],
-    profile: [],
+    profile: includeBi ? [{
+      ...dates,
+      candidato_sub: '33333333-3333-4333-8333-333333333333',
+      nome: 'Helena BI Local',
+      documento: 'Documento de demonstração BI',
+      cidade: 'São Paulo',
+      estado: 'SP',
+      senioridade: 'Pleno',
+      experiencia: '3-5 anos',
+      time: ['Dados'],
+      modeloTrabalho: ['remoto'],
+      tipoContratacao: ['integral'],
+      hardSkillsProfissionais: ['SQL de demonstração'],
+      softSkillsProfissionais: ['Colaboração'],
+      sobreVoce: 'Perfil fictício para testar a busca de candidatos do BI.',
+      cv: { filename: 'curriculo-bi-ficticio.pdf', contentType: 'application/pdf' },
+    }] : [],
     jobCycle: [],
     operational: require('./companyFixtures').records(),
   };
@@ -39,8 +55,8 @@ function save(database) {
   fs.renameSync(temp, databasePath);
 }
 
-function read() {
-  if (!fs.existsSync(databasePath)) save(seed());
+function read({ includeBi = false } = {}) {
+  if (!fs.existsSync(databasePath)) save(seed({ includeBi }));
   return JSON.parse(fs.readFileSync(databasePath, 'utf8'));
 }
 

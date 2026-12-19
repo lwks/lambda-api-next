@@ -6,6 +6,44 @@
 - `GET /api/candidates/me/applications?status=open|closed|all` lista exclusivamente as candidaturas da identidade CANDIDATE autenticada (padrão `open`), com título/status atual da vaga e etapa da candidatura. Não aceita uma identidade de candidato enviada pelo cliente. `guid_vaga` preserva a consulta individual existente. Vagas removidas aparecem apenas em `all`, como indisponíveis.
 - Vagas encerradas permanecem acessíveis pelo detalhe. Novas candidaturas são rejeitadas com 409; uma condição na transação DynamoDB impede a gravação caso a vaga seja encerrada depois da leitura inicial.
 
+## BI de recrutamento e busca de candidatos
+
+Todas as rotas `GET /api/bi/*` exigem o token Bearer do Supabase e um UUID presente em
+`BI_ALLOWED_USER_SUBS`, independentemente do tipo de conta. Configure a lista no
+ambiente da API com UUIDs separados por vírgula. Uma lista vazia desativa o acesso.
+
+| Rota | Resultado |
+|---|---|
+| `/api/bi/access` | `{ data: { allowed: true } }` após autenticação e autorização. |
+| `/api/bi/report` | Dashboard agregado. Aceita `vacancy` e `status`. |
+| `/api/bi/export.csv` | CSV agregado com os mesmos filtros do dashboard. |
+| `/api/bi/filters` | Contagem de perfis e valores disponíveis nos filtros de candidatos. |
+| `/api/bi/candidates` | Seis cards por página. Aceita `page`, `text`, `city`, `seniority`, `model`, `contract`, `sector`, `area`, `team`, e parâmetros repetidos `hardSkill` e `softSkill`. |
+| `/api/bi/candidates/:id` | Perfil por UUID, com metadados de currículo. |
+
+As respostas JSON de sucesso usam `{ data }`. Os endpoints enviam
+`Cache-Control: private, no-store`. Os erros usam o formato padrão da API com
+400 para parâmetros inválidos, 401 para sessão ausente ou inválida, 403 para
+acesso negado, 404 para perfil inexistente e 503 para dependência obrigatória indisponível.
+
+Configure `AUTH_PROVIDER=supabase`, `SUPABASE_URL` e `SUPABASE_PUBLISHABLE_KEY`
+para validação da sessão. Os agregados Auth usam `SUPABASE_SECRET_KEY` ou
+`SUPABASE_SERVICE_ROLE_KEY` no servidor. A falta dessa chave ou uma falha na
+consulta administrativa deixa os agregados Auth indisponíveis, mantendo as métricas DynamoDB.
+
+O cache de cada fonte tem validade padrão de 180 segundos, ajustável com
+`BI_CACHE_TTL_SECONDS`. O relatório informa `generated_at`, `collected_at`
+e `sources_collected_at`. O CSV identifica a coleta usada. A função usa os nomes
+de tabelas configurados em `JOB_TABLE_NAME`, `CANDIDATE_TABLE_NAME`,
+`CANDIDATE_PROFILE_TABLE_NAME` e `USER_TABLE_NAME`, com permissão de
+`dynamodb:Scan` para as quatro tabelas efetivas.
+
+No harness, as fontes DynamoDB usam o armazenamento JSON. O launcher autoriza a
+identidade fictícia `company` por padrão. Use `BI_ALLOWED_USER_SUBS` para substituir
+a lista ou um valor vazio para desativar o BI. Uma base nova inclui **Helena BI Local**
+com metadados fictícios de currículo. Para preservar uma base existente, escolha um
+novo `HARNESS_DATA_DIR`. A consulta administrativa de Auth fica indisponível nesse modo.
+
 ## Envio de e-mail transacional
 
 `POST /api/emails` envia uma mensagem para **um destinatário**, usando SMTP Brevo.
