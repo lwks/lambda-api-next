@@ -20,6 +20,10 @@ const corsMiddleware = (req, res, next) => {
   return next();
 };
 
+app.use('/api/bi', (req, res, next) => {
+  res.set('Cache-Control', 'private, no-store');
+  next();
+});
 app.use(corsMiddleware);
 
 if (require('./harness/config').isLocalHarness()) {
@@ -47,7 +51,8 @@ app.use((req, res, next) => {
 // eslint-disable-next-line no-unused-vars
 app.use((err, req, res, next) => {
   // JSON parser errors can include fragments of the submitted email body.
-  if (/^\/api\/emails\/?$/i.test(req.path) && err.type === 'entity.parse.failed') {
+  if ((/^\/api\/emails\/?$/i.test(req.path) || /^\/api\/bi(?:\/|$)/i.test(req.path))
+      && err.type === 'entity.parse.failed') {
     return error(res, 'Invalid JSON body', 400);
   }
   if (err instanceof ValidationError) {

@@ -932,6 +932,48 @@ swaggerDefinition.paths['/api/jobs/{id}/responsavel'] = {
   },
 };
 
+const biFilter = (name, schema = { type: 'string', maxLength: 100 }) => ({ name, in: 'query', schema });
+const biReportFilters = [biFilter('vacancy', { type: 'string', maxLength: 160 }), biFilter('status')];
+const biCandidateFilters = [
+  ...['text', 'city', 'seniority', 'model', 'contract', 'sector', 'area', 'team'].map(name => biFilter(name)),
+  biFilter('page', { type: 'integer', minimum: 1, default: 1 }),
+  ...['hardSkill', 'softSkill'].map(name => ({
+    ...biFilter(name, { type: 'array', maxItems: 20, items: { type: 'string', maxLength: 100 } }),
+    style: 'form', explode: true,
+  })),
+];
+
+const biOperation = (summary, parameters = [], csv = false) => ({
+  get: {
+    tags: ['BI'], security: [{ bearerAuth: [] }], summary, parameters,
+    description: 'Sessão Supabase e UUID correspondente na lista de acesso do BI.',
+    responses: {
+      200: {
+        description: csv ? 'CSV agregado com horários de coleta' : 'Resultado no envelope data',
+        content: csv ? { 'text/csv': { schema: { type: 'string' } } } : {
+          'application/json': { schema: { type: 'object', required: ['data'], properties: { data: { type: 'object' } } } },
+        },
+      },
+      400: { $ref: '#/components/responses/ValidationError' },
+      401: { description: 'Sessão ausente ou inválida' },
+      403: { description: 'Acesso ao BI não permitido' },
+      404: { description: 'Recurso não encontrado' },
+      503: { description: 'Dependência obrigatória indisponível' },
+    },
+  },
+});
+
+Object.assign(swaggerDefinition.paths, {
+  '/api/bi/access': biOperation('Confirma acesso ao BI'),
+  '/api/bi/report': biOperation('Consulta os indicadores agregados do BI', biReportFilters),
+  '/api/bi/export.csv': biOperation('Exporta os indicadores filtrados', biReportFilters, true),
+  '/api/bi/filters': biOperation('Lista opções dos filtros de candidatos'),
+  '/api/bi/candidates': biOperation('Busca cards de candidatos com filtros e paginação', biCandidateFilters),
+  '/api/bi/candidates/{id}': biOperation('Consulta o perfil completo com metadados do currículo', [
+    { name: 'id', in: 'path', required: true, schema: { type: 'string', format: 'uuid' } },
+  ]),
+});
+
 const swaggerSpec = swaggerJsdoc({ definition: swaggerDefinition, apis: [] });
 
 module.exports = { swaggerSpec };

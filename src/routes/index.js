@@ -7,12 +7,14 @@ const zipRoutes = require('./zipRoutes');
 const { createAuthGuard, requireAccountType } = require('../middleware/auth');
 const { emailAuth } = require('../middleware/emailAuth');
 const { createEmail } = require('../controllers/emailController');
+const { createBiRouter } = require('./biRoutes');
 
 const router = express.Router();
 const authGuard = createAuthGuard();
 
 // This server-to-server endpoint has its own credential, independent of user JWTs.
 router.post('/emails', emailAuth, createEmail);
+router.use('/bi', createBiRouter());
 router.use(authGuard);
 router.use((req, res, next) => {
   if (req.auth) res.set('Cache-Control', 'private, no-store');
