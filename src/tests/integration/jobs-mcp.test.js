@@ -1,7 +1,6 @@
 jest.mock('../../aws_services/dynamoClient', () => ({ documentClient: { send: jest.fn() } }));
 jest.mock('../../auth/mcpOAuth', () => {
   const { generateKeyPairSync, sign } = require('node:crypto');
-  const { JwtVerifier } = require('aws-jwt-verify');
   const actual = jest.requireActual('../../auth/mcpOAuth');
   const keys = generateKeyPairSync('ec', { namedCurve: 'P-256' });
   const otherKeys = generateKeyPairSync('ec', { namedCurve: 'P-256' });
@@ -13,11 +12,10 @@ jest.mock('../../auth/mcpOAuth', () => {
   return {
     ...actual,
     jobsMcpOAuth: actual.createMcpOAuth({
-      env: { SUPABASE_URL: project, MCP_PUBLIC_URL: resource, MCP_OAUTH_CLIENT_IDS: clientId },
-      createVerifier: config => {
-        const verifier = JwtVerifier.create(config);
-        verifier.cacheJwks({ keys: [jwk] });
-        return verifier;
+      service: {
+        config: { resource, origin: 'https://api.example.test', issuer: 'https://api.example.test/oauth/mcp' },
+        allows: async token => token === 'valid_opaque_test_token',
+        dispatch: (_req, res) => res.sendStatus(503),
       },
     }),
     signedTestToken(overrides = {}, differentKey = false) {
@@ -47,7 +45,7 @@ const protocolHeaders = {
   accept: 'application/json, text/event-stream',
   'content-type': 'application/json',
   'mcp-protocol-version': '2025-11-25',
-  authorization: `Bearer ${signedTestToken()}`,
+  authorization: 'Bearer valid_opaque_test_token',
 };
 const modernMeta = {
   'io.modelcontextprotocol/protocolVersion': '2026-07-28',
@@ -118,8 +116,8 @@ test('advertises public protected-resource metadata and challenges unauthenticat
   const discovery = await request(app).get('/.well-known/oauth-protected-resource/mcp').expect(200);
   expect(discovery.body).toMatchObject({
     resource: 'https://api.example.test/mcp',
-    authorization_servers: ['https://project.example.test/auth/v1'],
-    scopes_supported: ['openid', 'offline_access'],
+    authorization_servers: ['https://api.example.test/oauth/mcp'],
+    scopes_supported: ['openid', 'offline_access', 'jobs:read'],
   });
   const missing = await request(app).post('/mcp').send(initialize).expect(401);
   expect(missing.headers['www-authenticate']).toContain('resource_metadata="https://api.example.test/.well-known/oauth-protected-resource/mcp"');
@@ -145,7 +143,8 @@ test.each([
   expect(documentClient.send).not.toHaveBeenCalled();
 });
 
-test('rejeita assinatura de outra chave e fecha o endpoint sem configuração', async () => {
+test('rejeita os tokens Supabase do MCP legado e fecha o endpoint sem configuração', async () => {
+  await mcp(call({})).set('Authorization', `Bearer ${signedTestToken()}`).expect(401);
   await mcp(call({})).set('Authorization', `Bearer ${signedTestToken({}, true)}`).expect(401);
   const unconfigured = createMcpOAuth({ env: {} });
   const response = await unconfigured.challenge(new Request('https://api.example.test/mcp', { headers: protocolHeaders }));
