@@ -5,6 +5,8 @@ const { NotFoundError, ValidationError } = require('./utils/errors');
 const swaggerUi = require('swagger-ui-express');
 const { swaggerSpec } = require('./swagger');
 const { requestLogger } = require('./middleware/requestLogger');
+const { createJobsMcpRouter } = require('./routes/jobsMcp');
+const { jobsMcpOAuth } = require('./auth/mcpOAuth');
 
 const app = express();
 
@@ -24,6 +26,8 @@ app.use('/api/bi', (req, res, next) => {
   res.set('Cache-Control', 'private, no-store');
   next();
 });
+app.use('/mcp', createJobsMcpRouter());
+app.get(/^\/\.well-known\/oauth-protected-resource(?:\/.*)?$/, jobsMcpOAuth.metadata);
 app.use(corsMiddleware);
 
 if (require('./harness/config').isLocalHarness()) {
