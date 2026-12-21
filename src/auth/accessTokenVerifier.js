@@ -1,4 +1,5 @@
 const { CognitoJwtVerifier } = require('aws-jwt-verify');
+const { decomposeUnverifiedJwt } = require('aws-jwt-verify/jwt');
 const { AuthConfigurationError, ExternalServiceError, ForbiddenError, UnauthorizedError } = require('../utils/errors');
 
 let cachedVerifier;
@@ -156,6 +157,18 @@ async function verifySupabaseAccessToken(token, options = {}) {
 
   if (!config) {
     throw new AuthConfigurationError();
+  }
+
+  // A decoded claim can only reject a delegated token here; direct sessions
+  // still require Supabase's verification below.
+  let claimsToReject;
+  try {
+    claimsToReject = decomposeUnverifiedJwt(token).payload;
+  } catch {
+    // Leave token validation and error mapping to the existing provider.
+  }
+  if (claimsToReject?.client_id != null || claimsToReject?.clusterjobs_mcp_access === true) {
+    throw new UnauthorizedError('Unauthorized', { reason: 'invalid_token' });
   }
 
   let response;

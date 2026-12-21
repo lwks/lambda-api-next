@@ -228,7 +228,7 @@ function createEntityService(entityType, providedTableName) {
     }
   }
 
-  async function list({ limit = 20, lastKey, jobStatus } = {}) {
+  async function list({ limit = 20, lastKey, jobStatus, maxScanPages = Infinity } = {}) {
     const params = {
       TableName: tableName,
       Limit: limit,
@@ -262,12 +262,14 @@ function createEntityService(entityType, providedTableName) {
     // DynamoDB applies its filter after Limit. Continue across empty scan pages
     // until the requested number of matching jobs or the end of the table.
     const items = [];
+    let scanPages = 0;
     let response;
     do {
       response = await documentClient.send(new ScanCommand({ ...params, Limit: limit - items.length }));
+      scanPages += 1;
       items.push(...(response.Items || []));
       params.ExclusiveStartKey = response.LastEvaluatedKey;
-    } while (jobStatus && response.LastEvaluatedKey && items.length < limit);
+    } while (jobStatus && response.LastEvaluatedKey && items.length < limit && scanPages < maxScanPages);
     logger.info('Entity scan completed', {
       entityType,
       itemCount: items.length,

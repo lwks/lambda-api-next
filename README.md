@@ -179,6 +179,13 @@ src/
 * `GET /health` → retorna `{ "status": "ok" }`
 * `GET /docs` → Swagger UI
 * `GET /docs.json` → OpenAPI em JSON
+* `POST /mcp` → servidor MCP de leitura **ClusterJobs Vagas**
+
+### MCP ClusterJobs Vagas
+
+O servidor usa Streamable HTTP no endereço HTTPS da aplicação com o caminho `/mcp`. Após a autorização OAuth 2.1 no ClusterJobs, a ferramenta `buscar_vagas` consulta vagas públicas abertas. Aceita `palavra_chave`, `cidade`, `uf` e `modalidade` combináveis. Cidade e UF são as cadastradas na vaga, inclusive para trabalho remoto. A resposta inclui os campos publicados e o link oficial de candidatura. Se houver `proximo_cursor`, repita os mesmos filtros e passe o valor como `cursor` para continuar. Uma página vazia que trouxe cursor ainda pode ter correspondências nas páginas seguintes.
+
+O servidor roda sem estado de sessão e sem exigir streaming nas chamadas de busca. No Lambda, confirme que o API Gateway encaminha `POST /mcp` e `GET /.well-known/oauth-protected-resource/mcp` ao handler e preserva os cabeçalhos MCP, `WWW-Authenticate` e o `Content-Type` da resposta. Para validar o endpoint antes da submissão aos diretórios, conecte a mesma URL ao Claude como conector personalizado e ao Codex como servidor MCP remoto. Consulte a [configuração de OAuth do MCP](docs/MCP_OAUTH.md). A suíte de integração usa dados fictícios e cobre o handler da API Gateway v2.
 
 ### Prefixo principal da API
 
