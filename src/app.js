@@ -7,6 +7,7 @@ const { swaggerSpec } = require('./swagger');
 const { requestLogger } = require('./middleware/requestLogger');
 const { createJobsMcpRouter } = require('./routes/jobsMcp');
 const { jobsMcpOAuth } = require('./auth/mcpOAuth');
+const { MOUNT: OAUTH_MOUNT } = require('./auth/mcpOidcProvider');
 
 const app = express();
 
@@ -28,6 +29,12 @@ app.use('/api/bi', (req, res, next) => {
 });
 app.use('/mcp', createJobsMcpRouter());
 app.get(/^\/\.well-known\/oauth-protected-resource(?:\/.*)?$/, jobsMcpOAuth.metadata);
+app.get(`/.well-known/oauth-authorization-server${OAUTH_MOUNT}`, (req, res, next) => {
+  req.url = '/.well-known/oauth-authorization-server';
+  req.originalUrl = `${OAUTH_MOUNT}${req.url}`;
+  return jobsMcpOAuth.authorizationServer(req, res, next);
+});
+app.use(OAUTH_MOUNT, jobsMcpOAuth.authorizationServer);
 app.use(corsMiddleware);
 
 if (require('./harness/config').isLocalHarness()) {

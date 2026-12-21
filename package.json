@@ -30,6 +30,8 @@
     "aws-jwt-verify": "^5.1.1",
     "express": "^4.19.2",
     "nodemailer": "^10.6.1",
+    "oidc-provider": "9.16.2",
+    "openid-client": "6.9.1",
     "serverless-http": "^3.2.0",
     "swagger-jsdoc": "^6.2.8",
     "swagger-ui-express": "^5.0.1",
