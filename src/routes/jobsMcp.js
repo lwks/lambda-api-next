@@ -13,6 +13,7 @@ const { jobsMcpOAuth } = require('../auth/mcpOAuth');
 
 const ALLOWED_ORIGINS = new Set(['https://clusterjobs.com.br', 'https://claude.ai', 'https://chatgpt.com']);
 const REQUEST_LIMIT = 16 * 1024;
+const SEARCH_TITLE = 'Buscar vagas do ClusterJobs';
 const searchInput = z.strictObject({
   palavra_chave: z.string().trim().min(1).max(200).optional().describe('Cargo ou palavra-chave.'),
   cidade: z.string().trim().min(1).max(160).optional().describe('Cidade cadastrada na vaga.'),
@@ -41,11 +42,11 @@ function createJobsMcpHandler(listPage, oauth = jobsMcpOAuth) {
     });
 
     server.registerTool('buscar_vagas', {
-      title: 'Buscar vagas do ClusterJobs',
+      title: SEARCH_TITLE,
       description: 'Consulta vagas públicas abertas com filtros combináveis por palavra-chave, cidade, UF e modalidade. Retorna links oficiais do ClusterJobs.',
       inputSchema: searchInput,
       outputSchema: searchOutput,
-      annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
+      annotations: { title: SEARCH_TITLE, readOnlyHint: true, destructiveHint: false, openWorldHint: true },
     }, async input => {
       try {
         const result = await search(input);

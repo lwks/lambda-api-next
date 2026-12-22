@@ -105,9 +105,15 @@ test('uses OAuth and discovers the read-only tool without an MCP session', async
   expect(responseBody(response.text).result.tools).toEqual([
     expect.objectContaining({
       name: 'buscar_vagas',
+      title: 'Buscar vagas do ClusterJobs',
       inputSchema: expect.objectContaining({ type: 'object' }),
       outputSchema: expect.objectContaining({ type: 'object' }),
-      annotations: expect.objectContaining({ readOnlyHint: true, destructiveHint: false, openWorldHint: true }),
+      annotations: expect.objectContaining({
+        title: 'Buscar vagas do ClusterJobs',
+        readOnlyHint: true,
+        destructiveHint: false,
+        openWorldHint: true,
+      }),
     }),
   ]);
 });
