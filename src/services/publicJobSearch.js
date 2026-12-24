@@ -117,4 +117,4 @@ function createPublicJobSearch(listPage = options => jobStore.list({ ...options,
   };
 }
 
-module.exports = { createPublicJobSearch };
+module.exports = { createPublicJobSearch, jobLocation, normalizeMode };

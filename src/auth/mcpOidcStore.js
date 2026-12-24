@@ -1,7 +1,10 @@
 const { Buffer } = require('node:buffer');
 
-function createMcpOidcAdapter(project, key, request = fetch) {
-  const endpoint = new URL('/rest/v1/rpc/clusterjobs_mcp_oauth_store', project);
+const DEFAULT_STORE_RPC = 'clusterjobs_mcp_oauth_store';
+
+function createMcpOidcAdapter(project, key, request = fetch, rpc = DEFAULT_STORE_RPC) {
+  if (!/^[a-z_][a-z0-9_]{0,62}$/.test(rpc)) throw new Error('Invalid OAuth store RPC');
+  const endpoint = new URL(`/rest/v1/rpc/${rpc}`, project);
   const headers = { apikey: key, 'Content-Type': 'application/json' };
   if (!key.startsWith('sb_secret_')) headers.Authorization = `Bearer ${key}`;
 
@@ -45,4 +48,4 @@ function isOpaqueToken(value) {
   return typeof value === 'string' && Buffer.byteLength(value) <= 256 && /^[\w-]+$/.test(value);
 }
 
-module.exports = { createMcpOidcAdapter, isOpaqueToken };
+module.exports = { createMcpOidcAdapter, isOpaqueToken, DEFAULT_STORE_RPC };

@@ -180,12 +180,27 @@ src/
 * `GET /docs` → Swagger UI
 * `GET /docs.json` → OpenAPI em JSON
 * `POST /mcp` → servidor MCP de leitura **ClusterJobs Vagas**
+* `POST /mcp-empresas` → servidor MCP somente leitura **ClusterJobs Empresas**
 
 ### MCP ClusterJobs Vagas
 
 O servidor usa Streamable HTTP no endereço HTTPS da aplicação com o caminho `/mcp`. Após a autorização OAuth 2.1 no ClusterJobs, a ferramenta `buscar_vagas` consulta vagas públicas abertas. Aceita `palavra_chave`, `cidade`, `uf` e `modalidade` combináveis. Cidade e UF são as cadastradas na vaga, inclusive para trabalho remoto. A resposta inclui os campos publicados e o link oficial de candidatura. Se houver `proximo_cursor`, repita os mesmos filtros e passe o valor como `cursor` para continuar. Uma página vazia que trouxe cursor ainda pode ter correspondências nas páginas seguintes.
 
 O servidor roda sem estado de sessão e sem exigir streaming nas chamadas de busca. No Lambda, confirme que o API Gateway encaminha `POST /mcp` e `GET /.well-known/oauth-protected-resource/mcp` ao handler e preserva os cabeçalhos MCP, `WWW-Authenticate` e o `Content-Type` da resposta. Para validar o endpoint antes da submissão aos diretórios, conecte a mesma URL ao Claude como conector personalizado e ao Codex como servidor MCP remoto. Consulte a [configuração de OAuth do MCP](docs/MCP_OAUTH.md). A suíte de integração usa dados fictícios e cobre o handler da API Gateway v2.
+
+### MCP ClusterJobs Empresas
+
+Conector separado do ClusterJobs Vagas, somente leitura, em `POST /mcp-empresas` (não `/mcp/empresas`, porque `/mcp` captura os subcaminhos). Tem emissor OAuth próprio em `/oauth/mcp-empresas`, com escopo `empresa:read` (mais `offline_access` e, opcionalmente, `openid`), chaves, cookies, cliente Supabase e armazenamento próprios. Só os client IDs e as contas listados em `MCP_EMPRESAS_OIDC_ALLOWED_SUBJECTS_JSON` conseguem se conectar. Sem essa lista, ou com qualquer configuração incompleta, o endpoint responde 503. Um token de um conector é recusado no outro e na API `/api`.
+
+Em cada `tools/call`, o servidor confere no Supabase Auth Admin que a conta continua `COMPANY` e sem banimento e depois valida o vínculo empresarial (`companyAccessService.context`). Qualquer falha recusa a chamada. Os papéis seguem o site: GESTOR vê todas as vagas da empresa, RECRUTADOR só as dele e LEGADO as do próprio `owner_sub`.
+
+Ferramentas, todas com `readOnlyHint`:
+
+* `listar_minhas_vagas(status=abertas|encerradas|todas, limite, cursor)`: ID, título, status, ciclo, cidade/UF/modalidade, data de criação e candidaturas do ciclo atual.
+* `resumo_pipeline(vaga)`: total por etapa (Novos, Entrevista RH, Entrevista Técnica, Proposta, Contratado, Rejeitado), sempre nessa ordem e com zeros, mais o total. Não retorna dados de candidatos.
+* `candidatos_da_vaga(vaga, etapa?, limite, cursor)`: ID da candidatura, nome, etapa, data, e-mail, telefone, cidade/UF, senioridade, pretensão salarial e mensagem (até 1000 caracteres). Nunca retorna CPF/documento, data de nascimento, endereço, salário atual, anotações ou CV.
+
+Só o ciclo atual da vaga é considerado (em vaga encerrada, o último ciclo), por isso o resultado pode diferir do quadro, que mostra finalistas de ciclos anteriores. Vaga inexistente, de outra empresa ou fora do alcance do recrutador recebe sempre "Vaga não encontrada ou indisponível.". O limite padrão é 25 e o máximo, 50. O cursor fica atrelado à ferramenta e aos filtros. Os logs de erro registram apenas a ferramenta e o tipo do erro. Variáveis, SQL e passos de infraestrutura estão em [MCP_OAUTH.md](docs/MCP_OAUTH.md#clusterjobs-empresas). No API Gateway, encaminhe `POST /mcp-empresas`, `OPTIONS /mcp-empresas`, `GET /.well-known/oauth-protected-resource/mcp-empresas`, `GET /.well-known/oauth-authorization-server/oauth/mcp-empresas` e `ANY /oauth/mcp-empresas/{proxy+}` ao handler, caso não haja rota `$default`.
 
 ### Prefixo principal da API
 

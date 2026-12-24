@@ -6,8 +6,11 @@ const swaggerUi = require('swagger-ui-express');
 const { swaggerSpec } = require('./swagger');
 const { requestLogger } = require('./middleware/requestLogger');
 const { createJobsMcpRouter } = require('./routes/jobsMcp');
-const { jobsMcpOAuth } = require('./auth/mcpOAuth');
-const { MOUNT: OAUTH_MOUNT } = require('./auth/mcpOidcProvider');
+const { createCompanyMcpRouter } = require('./routes/companyMcp');
+const { jobsMcpOAuth, companyMcpOAuth } = require('./auth/mcpOAuth');
+const { MOUNT: OAUTH_MOUNT, COMPANY_PROFILE } = require('./auth/mcpOidcProvider');
+
+const COMPANY_OAUTH_MOUNT = COMPANY_PROFILE.mount;
 
 const app = express();
 
@@ -28,13 +31,24 @@ app.use('/api/bi', (req, res, next) => {
   next();
 });
 app.use('/mcp', createJobsMcpRouter());
+// ClusterJobs Empresas: separate MCP resource and OAuth issuer. Its metadata
+// route must precede the Vagas pattern, which matches any subpath.
+app.use(COMPANY_PROFILE.path, createCompanyMcpRouter());
+app.get(`/.well-known/oauth-protected-resource${COMPANY_PROFILE.path}`,
+  (req, res, next) => companyMcpOAuth.metadata(req, res, next));
 app.get(/^\/\.well-known\/oauth-protected-resource(?:\/.*)?$/, jobsMcpOAuth.metadata);
+app.get(`/.well-known/oauth-authorization-server${COMPANY_OAUTH_MOUNT}`, (req, res, next) => {
+  req.url = '/.well-known/oauth-authorization-server';
+  req.originalUrl = `${COMPANY_OAUTH_MOUNT}${req.url}`;
+  return companyMcpOAuth.authorizationServer(req, res, next);
+});
 app.get(`/.well-known/oauth-authorization-server${OAUTH_MOUNT}`, (req, res, next) => {
   req.url = '/.well-known/oauth-authorization-server';
   req.originalUrl = `${OAUTH_MOUNT}${req.url}`;
   return jobsMcpOAuth.authorizationServer(req, res, next);
 });
 app.use(OAUTH_MOUNT, jobsMcpOAuth.authorizationServer);
+app.use(COMPANY_OAUTH_MOUNT, (req, res, next) => companyMcpOAuth.authorizationServer(req, res, next));
 app.use(corsMiddleware);
 
 if (require('./harness/config').isLocalHarness()) {
