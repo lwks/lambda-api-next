@@ -1,6 +1,6 @@
 const express = require('express');
 const { JwtVerifier } = require('aws-jwt-verify');
-const { createMcpOidcAdapter, isOpaqueToken } = require('./mcpOidcStore');
+const { createMcpOidcAdapter, isOpaqueToken, DEFAULT_STORE_RPC } = require('./mcpOidcStore');
 const { mountMcpInteractions } = require('./mcpOidcInteractions');
 
 const MOUNT = '/oauth/mcp';
@@ -8,38 +8,106 @@ const READ_SCOPE = 'jobs:read';
 const SCOPES = ['openid', 'offline_access', READ_SCOPE];
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
+// A profile describes one OAuth issuer and the MCP resource it protects. The
+// ClusterJobs Vagas profile keeps the original names, paths and defaults.
+const JOBS_PROFILE = Object.freeze({
+  id: 'vagas',
+  envPrefix: 'MCP',
+  path: '/mcp',
+  mount: MOUNT,
+  scope: READ_SCOPE,
+  scopes: Object.freeze([...SCOPES]),
+  storeRpc: DEFAULT_STORE_RPC,
+  cookieNames: undefined,
+  bindingCookiePrefix: '__Host-cj_mcp_upstream_',
+  resourceName: 'ClusterJobs Vagas',
+  consentAccess: 'solicita acesso para consultar vagas públicas abertas.',
+  consentRenewal: 'A conexão pode renovar o acesso à consulta enquanto estiver autorizada.',
+  errorLabel: 'ClusterJobs OAuth callback failed',
+  requireAllowedSubjects: false,
+  accountType: undefined,
+  distinctFrom: undefined,
+});
+
+const COMPANY_PROFILE = Object.freeze({
+  id: 'empresas',
+  envPrefix: 'MCP_EMPRESAS',
+  path: '/mcp-empresas',
+  mount: '/oauth/mcp-empresas',
+  scope: 'empresa:read',
+  scopes: Object.freeze(['openid', 'offline_access', 'empresa:read']),
+  storeRpc: 'clusterjobs_mcp_empresas_oauth_store',
+  cookieNames: Object.freeze({
+    session: '_cje_session',
+    interaction: '_cje_interaction',
+    resume: '_cje_interaction_resume',
+  }),
+  bindingCookiePrefix: '__Host-cje_mcp_upstream_',
+  resourceName: 'ClusterJobs Empresas',
+  consentAccess: 'solicita acesso somente leitura às vagas e candidaturas da sua empresa no ClusterJobs.',
+  consentRenewal: 'A conexão pode renovar o acesso de leitura enquanto estiver autorizada. Nenhum dado será alterado.',
+  errorLabel: 'ClusterJobs Empresas OAuth callback failed',
+  requireAllowedSubjects: true,
+  accountType: 'COMPANY',
+  distinctFrom: JOBS_PROFILE,
+});
+
+const envName = (profile, suffix) => `${profile.envPrefix}_${suffix}`;
+
 function isRedirect(value) {
   const url = new URL(value);
   return url.href === value && !url.hash && !url.search && !url.username && !url.password &&
     (url.protocol === 'https:' || (url.protocol === 'http:' && url.hostname === '127.0.0.1' && url.port));
 }
 
-function getIsolatedMcpConfig(env) {
+// Rejects a profile whose clients or secrets overlap with another issuer, so a
+// credential or cookie from one connector never fits the other one.
+function overlapsWith(env, other, { clients, upstreamId, jwks, cookieKeys }) {
+  const otherClients = env[envName(other, 'OIDC_CLIENTS_JSON')];
+  const otherIds = new Set(otherClients ? Object.keys(JSON.parse(otherClients)) : []);
+  const otherUpstream = env[envName(other, 'SUPABASE_CLIENT_ID')];
+  if (otherUpstream) otherIds.add(otherUpstream);
+  const otherCookies = new Set((env[envName(other, 'OIDC_COOKIE_KEYS')] || '').split(',').filter(Boolean));
+  const otherJwks = env[envName(other, 'OIDC_JWKS')] ? JSON.parse(env[envName(other, 'OIDC_JWKS')]) : {};
+  const otherSecrets = new Set((Array.isArray(otherJwks.keys) ? otherJwks.keys : []).map(key => key?.d).filter(Boolean));
+  return [...clients.keys(), upstreamId].some(id => otherIds.has(id))
+    || cookieKeys.some(key => otherCookies.has(key))
+    || jwks.keys.some(key => key?.d && otherSecrets.has(key.d));
+}
+
+function getIsolatedMcpConfig(env, profile = JOBS_PROFILE) {
   try {
-    const resource = new URL(env.MCP_PUBLIC_URL);
+    const publicUrl = env[envName(profile, 'PUBLIC_URL')];
+    const resource = new URL(publicUrl);
     const upstreamProject = new URL(env.SUPABASE_URL);
-    const suppliedClients = JSON.parse(env.MCP_OIDC_CLIENTS_JSON);
+    const suppliedClients = JSON.parse(env[envName(profile, 'OIDC_CLIENTS_JSON')]);
     const clients = new Map(Object.entries(suppliedClients));
-    const allowedSubjects = new Map(Object.entries(JSON.parse(env.MCP_OIDC_ALLOWED_SUBJECTS_JSON || '{}')));
-    const jwks = JSON.parse(env.MCP_OIDC_JWKS);
-    const cookieKeys = env.MCP_OIDC_COOKIE_KEYS.split(',');
-    const upstreamId = env.MCP_SUPABASE_CLIENT_ID;
-    const upstreamSecret = env.MCP_SUPABASE_CLIENT_SECRET;
+    const subjectsJson = env[envName(profile, 'OIDC_ALLOWED_SUBJECTS_JSON')];
+    if (profile.requireAllowedSubjects && !subjectsJson) return null;
+    const allowedSubjects = new Map(Object.entries(JSON.parse(subjectsJson || '{}')));
+    const jwks = JSON.parse(env[envName(profile, 'OIDC_JWKS')]);
+    const cookieKeys = env[envName(profile, 'OIDC_COOKIE_KEYS')].split(',');
+    const upstreamId = env[envName(profile, 'SUPABASE_CLIENT_ID')];
+    const upstreamSecret = env[envName(profile, 'SUPABASE_CLIENT_SECRET')];
     const storeKey = env.SUPABASE_SECRET_KEY || env.SUPABASE_SERVICE_ROLE_KEY;
-    if (resource.protocol !== 'https:' || resource.pathname !== '/mcp' || !isRedirect(resource.href)
-        || resource.href !== env.MCP_PUBLIC_URL || upstreamProject.protocol !== 'https:'
+    if (resource.protocol !== 'https:' || resource.pathname !== profile.path || !isRedirect(resource.href)
+        || resource.href !== publicUrl || upstreamProject.protocol !== 'https:'
         || upstreamProject.pathname !== '/' || !isRedirect(upstreamProject.href)
         || !clients.size || clients.has(upstreamId) || !UUID.test(upstreamId) || !upstreamSecret || !storeKey
         || [...clients].some(([id, uris]) => !UUID.test(id) || !Array.isArray(uris) || !uris.length
           || uris.some(uri => !isRedirect(uri)))
         || [...allowedSubjects].some(([id, subjects]) => !clients.has(id) || !Array.isArray(subjects)
           || subjects.some(subject => !UUID.test(subject)))
+        || (profile.requireAllowedSubjects && [...clients.keys()].some(id => !allowedSubjects.has(id)))
         || !Array.isArray(jwks.keys) || !jwks.keys.some(key => key.kty === 'EC' && key.crv === 'P-256' && key.d)
         || cookieKeys.some(key => !/^[\w-]{43,}$/.test(key))) return null;
+    if (profile.distinctFrom && overlapsWith(env, profile.distinctFrom, { clients, upstreamId, jwks, cookieKeys })) {
+      return null;
+    }
     return {
-      resource: resource.href, origin: resource.origin, issuer: `${resource.origin}${MOUNT}`,
+      resource: resource.href, origin: resource.origin, issuer: `${resource.origin}${profile.mount}`,
       upstreamProject: upstreamProject.origin, upstreamIssuer: `${upstreamProject.origin}/auth/v1`,
-      upstreamId, upstreamSecret, storeKey, clients, allowedSubjects, jwks, cookieKeys,
+      upstreamId, upstreamSecret, storeKey, clients, allowedSubjects, jwks, cookieKeys, profile,
     };
   } catch {
     return null;
@@ -49,6 +117,18 @@ function getIsolatedMcpConfig(env) {
 function subjectAllowed(config, clientId, accountId) {
   const subjects = config.allowedSubjects.get(clientId);
   return config.clients.has(clientId) && UUID.test(accountId) && (!subjects || subjects.includes(accountId));
+}
+
+// Checks the identity returned by the Supabase code exchange. Profiles with an
+// account type also require that type in the verified Supabase access token.
+function assertUpstreamIdentity(config, identity, access) {
+  const accountType = config.profile?.accountType;
+  if (!UUID.test(identity?.sub) || access.sub !== identity.sub || access.client_id !== config.upstreamId
+      || access.is_anonymous !== false || access.role !== 'authenticated'
+      || (accountType && access.app_metadata?.account_type !== accountType)) {
+    throw new Error('Invalid Supabase identity');
+  }
+  return identity.sub;
 }
 
 function createUpstreamClient(config) {
@@ -98,18 +178,15 @@ function createUpstreamClient(config) {
       });
       const identity = result.claims();
       const access = await verifier.verify(result.access_token);
-      if (!UUID.test(identity?.sub) || access.sub !== identity.sub || access.client_id !== config.upstreamId
-          || access.is_anonymous !== false || access.role !== 'authenticated') {
-        throw new Error('Invalid Supabase identity');
-      }
-      return identity.sub;
+      return assertUpstreamIdentity(config, identity, access);
     },
   };
 }
 
-async function createProvider(config, { Adapter = createMcpOidcAdapter(config.upstreamProject, config.storeKey),
-  upstream = createUpstreamClient(config) } = {}) {
+async function createProvider(config, { Adapter = createMcpOidcAdapter(config.upstreamProject, config.storeKey,
+  undefined, config.profile.storeRpc), upstream = createUpstreamClient(config) } = {}) {
   const { Provider, errors } = await import('oidc-provider');
+  const { profile } = config;
   const router = express.Router();
   const provider = new Provider(config.issuer, {
     adapter: Adapter,
@@ -122,15 +199,16 @@ async function createProvider(config, { Adapter = createMcpOidcAdapter(config.up
     jwks: config.jwks,
     enabledJWA: { idTokenSigningAlgValues: ['ES256'] },
     cookies: { keys: config.cookieKeys,
+      ...(profile.cookieNames ? { names: { ...profile.cookieNames } } : {}),
       short: { secure: true, httpOnly: true, sameSite: 'lax' },
       long: { secure: true, httpOnly: true, sameSite: 'lax' } },
-    scopes: SCOPES,
+    scopes: [...profile.scopes],
     subjectTypes: ['public'],
     clientBasedCORS: (_ctx, origin, client) => origin === config.origin
       || config.clients.get(client.clientId)?.some(uri => new URL(uri).origin === origin) === true,
     pkce: { required: () => true },
     routes: { authorization: '/authorize', token: '/token', jwks: '/jwks' },
-    interactions: { url: (_ctx, interaction) => `${MOUNT}/interaction/${interaction.uid}` },
+    interactions: { url: (_ctx, interaction) => `${profile.mount}/interaction/${interaction.uid}` },
     findAccount: (ctx, accountId) => subjectAllowed(config, ctx.oidc.client?.clientId, accountId)
       ? { accountId, claims: () => ({ sub: accountId }) } : undefined,
     features: {
@@ -146,7 +224,7 @@ async function createProvider(config, { Adapter = createMcpOidcAdapter(config.up
         useGrantedResource: () => true,
         getResourceServerInfo: (_ctx, resource) => {
           if (resource !== config.resource) throw new errors.InvalidTarget();
-          return { scope: READ_SCOPE, audience: config.resource, accessTokenFormat: 'opaque', accessTokenTTL: 900 };
+          return { scope: profile.scope, audience: config.resource, accessTokenFormat: 'opaque', accessTokenTTL: 900 };
         },
       },
     },
@@ -161,7 +239,7 @@ async function createProvider(config, { Adapter = createMcpOidcAdapter(config.up
   provider.proxy = true;
   provider.on('server_error', (_ctx, error) => {
     // Neither provider request objects nor upstream OAuth errors are safe to log.
-    console.error('ClusterJobs OAuth callback failed', error.name);
+    console.error(profile.errorLabel, error.name);
   });
   router.use((req, res, next) => {
     const origin = new URL(config.origin);
@@ -185,7 +263,7 @@ async function createProvider(config, { Adapter = createMcpOidcAdapter(config.up
         && !target.searchParams.has('prompt')) {
       target.searchParams.set('prompt', 'consent');
       req.url = target.pathname + target.search;
-      req.originalUrl = MOUNT + req.url;
+      req.originalUrl = profile.mount + req.url;
     }
     return next();
   });
@@ -198,8 +276,8 @@ async function createProvider(config, { Adapter = createMcpOidcAdapter(config.up
   return { router, provider };
 }
 
-function createIsolatedMcpProvider(env = process.env, dependencies) {
-  const config = getIsolatedMcpConfig(env);
+function createIsolatedMcpProvider(env = process.env, { profile = JOBS_PROFILE, ...dependencies } = {}) {
+  const config = getIsolatedMcpConfig(env, profile);
   let pending;
   function instance() {
     pending ||= createProvider(config, dependencies).catch(error => {
@@ -207,6 +285,15 @@ function createIsolatedMcpProvider(env = process.env, dependencies) {
       throw error;
     });
     return pending;
+  }
+  // Returns the account and client of a valid access token for this resource.
+  async function identify(token) {
+    if (!config || !isOpaqueToken(token)) return null;
+    const { provider } = await instance();
+    const access = await provider.AccessToken.find(token);
+    if (!access || access.isExpired || access.aud !== config.resource || !access.scopes.has(profile.scope)
+        || !subjectAllowed(config, access.clientId, access.accountId)) return null;
+    return { sub: access.accountId, clientId: access.clientId };
   }
   return {
     config,
@@ -219,13 +306,13 @@ function createIsolatedMcpProvider(env = process.env, dependencies) {
       return mounted.router(req, res, next);
     },
     async allows(token) {
-      if (!config || !isOpaqueToken(token)) return false;
-      const { provider } = await instance();
-      const access = await provider.AccessToken.find(token);
-      return Boolean(access && !access.isExpired && access.aud === config.resource
-        && access.scopes.has(READ_SCOPE) && subjectAllowed(config, access.clientId, access.accountId));
+      return Boolean(await identify(token));
     },
+    identify,
   };
 }
 
-module.exports = { createIsolatedMcpProvider, MOUNT, READ_SCOPE, SCOPES };
+module.exports = {
+  createIsolatedMcpProvider, getIsolatedMcpConfig, assertUpstreamIdentity,
+  MOUNT, READ_SCOPE, SCOPES, JOBS_PROFILE, COMPANY_PROFILE,
+};

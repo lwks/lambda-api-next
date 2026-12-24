@@ -7,7 +7,13 @@ const SECRET_VALUE = /^[\w-]{43}$/;
 const BINDING_OPTIONS = { secure: true, httpOnly: true, sameSite: 'lax', path: '/' };
 const csrfToken = () => randomBytes(32).toString('base64url');
 const wrap = fn => (req, res, next) => Promise.resolve(fn(req, res)).catch(next);
-const bindingCookie = state => `__Host-cj_mcp_upstream_${state}`;
+// Defaults preserve the ClusterJobs Vagas texts and cookie names.
+const DEFAULT_TEXTS = {
+  bindingCookiePrefix: '__Host-cj_mcp_upstream_',
+  resourceName: 'ClusterJobs Vagas',
+  consentAccess: 'solicita acesso para consultar vagas públicas abertas.',
+  consentRenewal: 'A conexão pode renovar o acesso à consulta enquanto estiver autorizada.',
+};
 const bindingDigest = value => createHash('sha256').update(value).digest();
 
 function preserveLambdaCookies(res) {
@@ -15,7 +21,7 @@ function preserveLambdaCookies(res) {
   res.setHeader('Set-Cookie', [res.getHeader('Set-Cookie')].flat());
 }
 
-function matchesBinding(req, state, digest) {
+function matchesBinding(req, bindingCookie, state, digest) {
   const prefix = `${bindingCookie(state)}=`;
   const values = (req.get('Cookie') || '').split(';').map(part => part.trim())
     .filter(part => part.startsWith(prefix))
@@ -25,6 +31,8 @@ function matchesBinding(req, state, digest) {
 }
 
 function mountMcpInteractions(router, config, provider, Adapter, upstream, isAllowed) {
+  const texts = { ...DEFAULT_TEXTS, ...config.profile };
+  const bindingCookie = state => `${texts.bindingCookiePrefix}${state}`;
   const loginAttempts = new Adapter('SupabaseLogin');
   const consentForms = new Adapter('ConsentForm');
   const callback = `${config.issuer}/supabase/callback`;
@@ -76,9 +84,9 @@ function mountMcpInteractions(router, config, provider, Adapter, upstream, isAll
     res.set('Content-Security-Policy', `default-src 'none'; form-action 'self' ${returnUrl.href}; base-uri 'none'; frame-ancestors 'none'`);
     // The form POST needs its same-origin Origin header to pass the CSRF check.
     res.set('Referrer-Policy', 'same-origin');
-    return res.type('html').send(`<!doctype html><html lang="pt-BR"><meta charset="utf-8"><title>Conectar ClusterJobs Vagas</title>
-<main><h1>Conectar ClusterJobs Vagas</h1><p>${hostname} solicita acesso para consultar vagas públicas abertas.</p>
-<p>A conexão pode renovar o acesso à consulta enquanto estiver autorizada.</p>
+    return res.type('html').send(`<!doctype html><html lang="pt-BR"><meta charset="utf-8"><title>Conectar ${texts.resourceName}</title>
+<main><h1>Conectar ${texts.resourceName}</h1><p>${hostname} ${texts.consentAccess}</p>
+<p>${texts.consentRenewal}</p>
 <form method="post"><input type="hidden" name="csrf" value="${csrf}"><button name="decision" value="approve">Permitir</button>
 <button name="decision" value="deny">Negar</button></form></main></html>`);
   }));
@@ -91,7 +99,7 @@ function mountMcpInteractions(router, config, provider, Adapter, upstream, isAll
     }
     const state = states[0];
     const pending = await loginAttempts.find(state);
-    if (!pending || pending.consumed || !VALID_ID.test(pending.uid) || !matchesBinding(req, state, pending.binding)) {
+    if (!pending || pending.consumed || !VALID_ID.test(pending.uid) || !matchesBinding(req, bindingCookie, state, pending.binding)) {
       return res.status(400).json({ error: 'invalid_request' });
     }
     await loginAttempts.consume(state);
